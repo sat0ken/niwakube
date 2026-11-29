@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/sat0ken/niwakube/internal/machine"
 	"github.com/sat0ken/niwakube/internal/store"
 )
@@ -95,4 +97,77 @@ func TestHandsonTerminalOptions(t *testing.T) {
 	if err != nil || len(homes) != 1 || homes[0] != o.HomeID {
 		t.Errorf("homes: %v %v", homes, err)
 	}
+}
+
+func TestHandsonAmbientProfile(t *testing.T) {
+	ctx := context.Background()
+	cs, _, _, _ := newTest(t)
+	c, err := cs.Create(ctx, CreateRequest{Name: "istio-ambient", Profile: ProfileHandsonAmbient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Distro != "kubeadm" || c.Version != "v1.36" || c.CNI != "flannel" || c.Hubble || c.Workers != 1 {
+		t.Fatalf("unexpected cluster: %+v", c)
+	}
+	if !slices.Contains(c.StorageClasses, "standard") {
+		t.Errorf("storage classes: %v", c.StorageClasses)
+	}
+	fs, _ := cs.ListForwards(ctx, "istio-ambient")
+	if len(fs) != 1 || fs[0].HostPort != 28080 || fs[0].Port != 32766 || fs[0].IP != c.Machines[0].IP {
+		t.Errorf("forwards: %+v", fs)
+	}
+	// 28080 は 1 つのクラスタだけ
+	if _, err := cs.Create(ctx, CreateRequest{Name: "ambient2", Profile: ProfileHandsonAmbient}); !errors.Is(err, store.ErrExists) {
+		t.Errorf("second ambient cluster: %v", err)
+	}
+	if _, err := cs.Create(ctx, CreateRequest{Name: "x5", Profile: ProfileHandsonAmbient, CNI: "cilium"}); !errors.Is(err, machine.ErrInvalid) {
+		t.Errorf("ambient with cilium must be rejected: %v", err)
+	}
+	ms := cs.addonManifests(mustRec(t, cs, "istio-ambient"))
+	var all string
+	for _, m := range ms {
+		all += strings.Join(m.Variants, "\n")
+	}
+	if !strings.Contains(all, "name: standard") || strings.Count(all, "is-default-class") != 1 {
+		t.Errorf("the ambient cluster needs a non-default StorageClass standard")
+	}
+
+	// ハンズオン用のクラスタのターミナルには、資料と同じコンテキスト名で両方のクラスタが入る
+	if _, err := cs.Create(ctx, CreateRequest{Name: "cnd", Profile: ProfileHandson}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := cs.TerminalKubeconfig(ctx, "cnd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kc struct {
+		Current  string `yaml:"current-context"`
+		Contexts []struct {
+			Name    string `yaml:"name"`
+			Context struct {
+				Cluster string `yaml:"cluster"`
+			} `yaml:"context"`
+		} `yaml:"contexts"`
+	}
+	if err := yaml.Unmarshal(raw, &kc); err != nil {
+		t.Fatal(err)
+	}
+	if kc.Current != "kind-kind" || len(kc.Contexts) != 2 || kc.Contexts[0].Name != "kind-kind" || kc.Contexts[0].Context.Cluster != "cnd" ||
+		kc.Contexts[1].Name != "kind-istio-ambient" || kc.Contexts[1].Context.Cluster != "istio-ambient" {
+		t.Errorf("terminal kubeconfig: %+v", kc)
+	}
+	// 普通のクラスタはこれまでどおり
+	plain, _ := cs.TerminalKubeconfig(ctx, "istio-ambient")
+	if !strings.Contains(string(plain), "current-context: istio-ambient") {
+		t.Errorf("plain kubeconfig:\n%s", plain)
+	}
+}
+
+func mustRec(t *testing.T, cs *Service, name string) *store.Cluster {
+	t.Helper()
+	rec, err := cs.store.GetCluster(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
 }

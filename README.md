@@ -257,6 +257,8 @@ kubectl --kubeconfig demo.kubeconfig -n kube-system port-forward svc/hubble-ui 1
 | GET | `/api/practice/problems` | 練習問題の一覧 (下記) |
 | GET | `/api/handson/chapters` | CloudNative Days のハンズオンの章の一覧 (niwakube での読み替えつき、下記) |
 | GET | `/api/handson/chapters/{id}` | 章の資料を HTML にしたもの (`?doc=README_CI.md` で章の中のほかのファイル) |
+| GET | `/api/clusters/{name}/handson/progress` | ハンズオンの進み具合 (終えた章と時刻) |
+| PUT | `/api/clusters/{name}/handson/progress/{chapter}` | `{"done":true}` 章を終えた / `{"done":false}` 取り消す |
 | POST | `/api/practice/problems/{id}/setup` / `check` / `solve` | `{"cluster":"demo"}` 出題する / 採点する / 模範解答を当てる |
 
 `POST /api/clusters` の項目 (省略時の既定値): `name` (必須、20 文字以内)、`distro` (k3s)、
@@ -387,6 +389,10 @@ niwakube のクラスタで進められる。Web UI の「クラスタを作る�
 - クラスタの画面の「資料とターミナルを並べて開く」で、左にハンズオンの資料 (GitHub の README をミニPC が取ってきて表示)、右にターミナルを並べる。
   章ごとに niwakube での読み替えを資料の上に出し、コマンドは「ターミナルに貼る」で右に貼れる
 - ターミナルのホームは閉じても残り、`*.example.com` はミニPC に向いている。helmfile・cilium・hubble は `scripts/host-setup.sh` が入れる (`HANDSON_TOOLS=` で入れない)
+- 進み具合 (終えた章) をクラスタごとにミニPC に覚え、章のメニューとクラスタの画面に出す
+- chapter_istio-ambient-mode の 2 つ目のクラスタ (Cilium 無し、kube-proxy あり、StorageClass `standard`、ホストの 28080 → Kiali) も、
+  クラスタの画面のボタンで作れる (`"profile":"cnd-handson-ambient"`)。ハンズオン用のクラスタのターミナルでは、資料と同じ
+  `kind-kind` / `kind-istio-ambient` のコンテキストで両方を使える
 - 章ごとの読み替え (`helmfile sync -f helm/helmfile.yaml` は実行しない、`docker exec kind-worker` は `ssh worker` など) は [docs/cnd-handson.md](docs/cnd-handson.md)
 
 ### Web UI のターミナル

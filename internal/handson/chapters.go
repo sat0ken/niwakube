@@ -68,9 +68,11 @@ var Chapters = []Chapter{
 	}},
 	{ID: "chapter_argo-rollouts", Title: "Argo Rollouts", Docs: readme("Argo Rollouts")},
 	{ID: "chapter_istio-ambient-mode", Title: "Istio Ambient Mode", Docs: readme("Istio Ambient Mode"), Notes: []string{
-		"この章は Cilium の無い 2 つ目のクラスタを使います。ハンズオン用のクラスタでは、この章の helmfile sync を実行しないでください (prometheus の章の設定が上書きされます)。",
-		"今は手で用意します: 普通のクラスタ (kubeadm、v1.36、CNI flannel、ワーカー 1 台) を作り、ホストの 28080 を CP の 32766 に転送し、そのクラスタのターミナルで進めます。手順は docs/cnd-handson.md にあります。",
-		"helm/values/prometheus-stack.values.yaml の storageClassName: standard は local-path に変えます。",
+		"kind create cluster の代わりに、ハンズオン用のクラスタの画面の「Istio ambient の章のクラスタを作る」で、2 つ目のクラスタ istio-ambient (kubeadm v1.36、flannel、ワーカー 1 台) を作ります。StorageClass standard と、ホストの 28080 番 → Kiali (NodePort 32766) も niwakube が用意します。",
+		"作り終わったら、右のターミナルの「開き直す」を押します。kind-kind と kind-istio-ambient の 2 つのコンテキストが入るので、資料の kubectl config use-context がそのまま使えます。",
+		"helmfile sync は、必ず kind-istio-ambient に切り替えてから実行してください。kind-kind (ハンズオン用のクラスタ) で実行すると、prometheus の章の設定が上書きされます。",
+		"ノード名は istio-ambient-control-plane / istio-ambient-worker ではなく istio-ambient-cp-1 / istio-ambient-worker-1 です。--field-selector=spec.nodeName=istio-ambient-worker は istio-ambient-worker-1 にします。",
+		"最後の kind delete cluster --name istio-ambient は、niwakube でクラスタ istio-ambient を削除します。",
 	}},
 	{ID: "chapter_hubble", Title: "Hubble", Docs: readme("Hubble"), Notes: []string{
 		"install-tools.sh は飛ばします (hubble は入っています)。",
@@ -81,7 +83,8 @@ var Chapters = []Chapter{
 	{ID: "chapter_troubleshoot", Title: "トラブルシューティング", Docs: []Doc{{File: "README.md", Title: "トラブルシューティング"}, {File: "ANSWER.md", Title: "解決方法"}}},
 	{ID: "chapter_kubevirt", Title: "KubeVirt", Docs: readme("KubeVirt"), Notes: []string{
 		"virtctl は sudo mv virtctl /usr/local/bin ではなく mkdir -p ~/bin && mv virtctl ~/bin/ にします。",
-		"ノードの VM で KVM が使えるかは ssh worker 'ls -l /dev/kvm' で確かめられます。使えなければ資料どおり useEmulation: true にします (Fedora の起動は遅くなります)。",
+		"ノードの VM で KVM が使えるかは ssh worker 'ls -l /dev/kvm' で確かめられます。無ければ資料どおり useEmulation: true にします (Fedora の起動は遅くなります)。ミニPC で nested virtualization を有効にしていれば (kvm_intel の nested=Y)、ノードにも /dev/kvm が見えます。",
+		"Fedora の VM は 2 GiB ずつ使うので、ハンズオン用のクラスタのワーカーは large (8 GiB) にしておくと安心です。出力の StorageClass standard は local-path になります。",
 	}},
 }
 

@@ -40,6 +40,9 @@ type Service struct {
 	Base   string // 末尾は /
 	Client *http.Client
 
+	// Progress はハンズオンの進み具合。nil なら覚えない
+	Progress *Progress
+
 	mu    sync.Mutex
 	cache map[string]cached
 }

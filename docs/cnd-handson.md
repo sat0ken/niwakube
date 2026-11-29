@@ -36,7 +36,9 @@ curl -s -X POST localhost:8080/api/clusters -d '{"name":"cnd","profile":"cnd-han
   章は上のメニューで選び、資料の中のほかの章へのリンクもこの画面で開きます。最後に開いた章はブラウザが覚えています。
 - 章ごとの niwakube での読み替え (このページの下の「章ごとの読み替え」と同じもの) を、資料の上に出します。
 - コマンドのブロックの「ターミナルに貼る」で右のターミナルに貼ります (実行はしないので、確かめてから Enter を押します)。「コピー」もあります。
-- 章を変えてもターミナルはつないだままです。
+- 章を変えてもターミナルはつないだままです。kubeconfig を読み直したいとき (Istio ambient の章のクラスタを作ったあとなど) は「開き直す」を押します。
+- **進み具合を覚えます**。「この章を終えた」か、資料の下の「この章を終えて次の章へ」を押すと、章のメニューに ✓ が付き、クラスタの画面に「進み具合 n / 21 章」が出ます。
+  ミニPC に保存するので、別の PC やブラウザから開いても同じです。クラスタを消すと進み具合も消えます。
 
 ハンズオンの「VM のターミナル」は、この右側のターミナル (クラスタの画面の「ターミナル」と同じシェル) です。
 
@@ -115,16 +117,25 @@ curl -s -X POST localhost:8080/api/clusters -d '{"name":"cnd","profile":"cnd-han
 
 ### chapter_istio-ambient-mode
 
-この章は Cilium の無い 2 つ目のクラスタ (kind の既定の CNI と kube-proxy、ワーカー 1 台、ホストの 28080 → Kiali の NodePort 32766) を作ります。
-niwakube で専用に作る機能はまだ無いので、今は次のように用意します。
+この章は Cilium の無い 2 つ目のクラスタ (kind の既定の CNI と kube-proxy、ワーカー 1 台、ホストの 28080 → Kiali の NodePort 32766) を使います。
+`kind create cluster` の代わりに、ハンズオン用のクラスタの画面の「Istio ambient の章のクラスタを作る」を押します
+(API なら `{"name":"istio-ambient","profile":"cnd-handson-ambient"}`)。
 
-1. 普通のクラスタを作る: `{"name":"ambient","distro":"kubeadm","version":"v1.36","cni":"flannel","workers":1}` (flannel と kube-proxy。Gateway API の CRD も Envoy Gateway も入りません)
-2. 28080 を Kiali につなぐ: `curl -X POST localhost:8080/api/clusters/ambient/forwards -d '{"hostPort":28080,"ip":"<ambient の CP の IP>","port":32766}'`
-3. そのクラスタの「ターミナル」で cnd-handson を clone し直し、`helm/values/prometheus-stack.values.yaml` の `storageClassName: standard` を `local-path` に変えてから進めます
-   (このターミナルのホームは閉じると消えます)。
-4. `kind-istio-ambient` コンテキストはそのクラスタの kubeconfig、`istio-ambient-worker` は `ambient-worker-1` に読み替えます。最後の `kind delete cluster` は niwakube でクラスタを削除します。
+| 資料 (kind) | niwakube (`cnd-handson-ambient`) |
+|---|---|
+| kind の既定の CNI (kindnet) と kube-proxy | kubeadm の v1.36、flannel と kube-proxy。Gateway API の CRD も Envoy Gateway も入れない |
+| コントロールプレーン 1 台 + ワーカー 1 台 | 同じ (ノード名は `istio-ambient-cp-1` / `istio-ambient-worker-1`) |
+| `extraPortMappings` (28080 → 32766) | ホストの 28080 番を CP の NodePort 32766 (Kiali) に転送 |
+| StorageClass `standard` (kind の既定) | `local-path` と同じ provisioner の `standard` を作る (既定は `local-path` のまま) |
+| コンテキスト `kind-istio-ambient` / `kind-kind` | ハンズオン用のクラスタのターミナルに、同じ名前で両方のクラスタが入る |
 
-**ハンズオン用のクラスタでは、この章の `helmfile sync` を実行しないでください** (prometheus の章の kube-prometheus-stack が別の設定で上書きされます)。
+1. 作ったクラスタが Ready になったら、資料とターミナルを並べた画面のターミナルの「開き直す」を押します (kubeconfig を読み直します)
+2. 資料のとおり `kubectl config use-context kind-istio-ambient` してから進めます。**`helmfile sync` は必ず `kind-istio-ambient` で実行してください**
+   (`kind-kind` で実行すると、prometheus の章の kube-prometheus-stack が別の設定で上書きされます)
+3. `--field-selector=spec.nodeName=istio-ambient-worker` は `istio-ambient-worker-1` にします
+4. 最後の `kind delete cluster --name istio-ambient` の代わりに、niwakube でクラスタ `istio-ambient` を削除し、`kubectl config use-context kind-kind` で戻ります
+
+この 2 つ目のクラスタは 28080 番を使うので、同時に 1 つまでです。
 
 ### chapter_hubble
 
@@ -133,5 +144,6 @@ niwakube で専用に作る機能はまだ無いので、今は次のように�
 ### chapter_kubevirt
 
 - virtctl は `sudo mv virtctl /usr/local/bin` ではなく `mkdir -p ~/bin && mv virtctl ~/bin/` にします。
-- ノードの VM の中で KVM が使えるか、`ssh worker 'ls -l /dev/kvm'` で確かめられます。使えなければ資料どおり `useEmulation: true` にします (Fedora の起動は遅くなります)。
+- ノードの VM の中で KVM が使えるか、`ssh worker 'ls -l /dev/kvm'` で確かめられます。無ければ資料どおり `useEmulation: true` にします (Fedora の起動は遅くなります)。
+  ミニPC で nested virtualization を有効にしていれば (Intel なら `cat /sys/module/kvm_intel/parameters/nested` が `Y`)、ノードの VM にも `/dev/kvm` が見えて、エミュレーション無しで動きます。
 - Fedora の VM は 2 GiB ずつ使うので、ワーカーは large にしておくと安心です。出力の StorageClass `standard` は `local-path` になります。

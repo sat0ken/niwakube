@@ -235,6 +235,12 @@ func run() error {
 	if homes, err := clusters.TerminalHomes(ctx); err == nil {
 		term.PruneHomes(homes)
 	}
+	// ハンズオンの資料と進み具合。消したクラスタの進み具合はここで消す
+	hs := handson.New()
+	hs.Progress = &handson.Progress{Dir: filepath.Join(*dataDir, "handson")}
+	if keys, err := clusters.ClusterKeys(ctx); err == nil {
+		hs.Progress.Prune(keys)
+	}
 	if cache != nil {
 		// 起動時と 1 時間ごとに、使われていないイメージを消す (上限・期限・ディスクの空き)
 		go cache.Run(ctx, time.Hour)
@@ -317,7 +323,7 @@ func run() error {
 			Terminal:     term,
 			Practice:     drills,
 			Cache:        cache,
-			Handson:      handson.New(),
+			Handson:      hs,
 			Auth:         authn,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,

@@ -104,6 +104,8 @@ func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts
 //	GET    /api/handson/chapters            CloudNative Days のハンズオンの章の一覧 (niwakube での読み替えつき)
 //	GET    /api/handson/chapters/{id}       章の資料を HTML にしたもの (?doc=README_CI.md で章の中のほかのファイル)
 //	GET    /api/handson/files/{path...}     資料の画像 (GitHub から取る)
+//	GET    /api/clusters/{name}/handson/progress            ハンズオンの進み具合 (終えた章と時刻)
+//	PUT    /api/clusters/{name}/handson/progress/{chapter}  {"done":true} 章を終えた / {"done":false} 取り消す
 //	GET    /api/clusters/{name}/talosconfig  Talos のみ (?proxy= で proxy-url を入れる)
 //	GET    /api/clusters/{name}/forwards     ホストのポートからクラスタへの転送の一覧
 //	POST   /api/clusters/{name}/forwards     {"hostPort":8080,"ip":"172.30.1.100","port":80}
@@ -150,6 +152,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/handson/chapters", s.listHandson)
 	mux.HandleFunc("GET /api/handson/chapters/{id}", s.handsonPage)
 	mux.HandleFunc("GET /api/handson/files/{path...}", s.handsonFile)
+	mux.HandleFunc("GET /api/clusters/{name}/handson/progress", s.handsonProgress)
+	mux.HandleFunc("PUT /api/clusters/{name}/handson/progress/{chapter}", s.setHandsonProgress)
 	mux.HandleFunc("GET /api/practice/problems", s.listProblems)
 	mux.HandleFunc("GET /api/practice/problems/{id}", s.getProblem)
 	mux.HandleFunc("POST /api/practice/problems/{id}/setup", s.setupProblem)
@@ -317,12 +321,8 @@ func (s *Server) deleteCluster(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, err)
 		return
 	}
-	// 消したクラスタのターミナルのホーム (ハンズオン用のクラスタで残しているもの) も消す
-	if s.opts.Terminal != nil {
-		if homes, err := s.clusters.TerminalHomes(r.Context()); err == nil {
-			s.opts.Terminal.PruneHomes(homes)
-		}
-	}
+	// 消したクラスタのターミナルのホーム (ハンズオン用のクラスタで残しているもの) と、ハンズオンの進み具合も消す
+	s.pruneClusterData(r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -413,7 +413,8 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	kc, err := s.clusters.Kubeconfig(r.Context(), name)
+	// ハンズオン用のクラスタは、資料と同じコンテキスト名 (kind-kind / kind-istio-ambient) の kubeconfig
+	kc, err := s.clusters.TerminalKubeconfig(r.Context(), name)
 	if err != nil {
 		s.writeError(w, err)
 		return
@@ -520,6 +521,8 @@ func statusFor(err error) int {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, backend.ErrNotFound), errors.Is(err, practice.ErrNotFound),
 		errors.Is(err, handson.ErrNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, handson.ErrInvalid):
+		return http.StatusBadRequest
 	case errors.Is(err, store.ErrExists), errors.Is(err, backend.ErrAlreadyExists), errors.Is(err, ipam.ErrExhausted),
 		errors.Is(err, machine.ErrPartOfCluster), errors.Is(err, cluster.ErrBusy):
 		return http.StatusConflict

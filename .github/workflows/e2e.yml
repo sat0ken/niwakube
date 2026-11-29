@@ -54,6 +54,8 @@ jobs:
           - { distro: talos, cni: cilium, runtime: runc, runtimes: "" }
           # CloudNative Days のハンズオン用のクラスタ (kubeadm v1.36、Envoy Gateway、Cilium Ingress、ポートの転送)
           - { distro: kubeadm, cni: cilium, runtime: runc, runtimes: "", profile: cnd-handson }
+          # ハンズオンの Istio ambient の章の 2 つ目のクラスタ (flannel + kube-proxy、StorageClass standard、28080 → 32766)
+          - { distro: kubeadm, cni: flannel, runtime: runc, runtimes: "", profile: cnd-handson-ambient }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6

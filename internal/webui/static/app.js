@@ -228,7 +228,8 @@ async function viewNewCluster() {
       <div class="row"><label for="f-profile">用途</label>
         <div><select id="f-profile" name="profile">
           <option value="">普通のクラスタ</option>
-          <option value="cnd-handson">CloudNative Days のハンズオン (cnd-handson)</option></select>
+          <option value="cnd-handson">CloudNative Days のハンズオン (cnd-handson)</option>
+          <option value="cnd-handson-ambient">ハンズオンの Istio ambient の章 (cnd-handson-ambient)</option></select>
         <div class="hint" id="f-profile-note"></div></div></div>
       <div class="row"><label for="f-distro">ディストリ</label>
         <div class="inline"><select id="f-distro" name="distro">${distros.map((d) => html`<option value="${d.name}" ${d.name === def.name ? raw("selected") : ""}>${d.name}</option>`)}</select>
@@ -264,21 +265,32 @@ async function viewNewCluster() {
   const sync = () => {
     // ハンズオン用は kind と同じ kubeadm、ハンズオンの設定の Cilium + Hubble に決まっている
     const handson = form.profile.value === "cnd-handson";
+    const ambient = form.profile.value === "cnd-handson-ambient"; // Istio ambient の章: kubeadm + flannel (Cilium 無し)
     if (handson) {
       form.distro.value = "kubeadm";
       form.cni.value = "cilium";
       form.hubble.checked = true;
     }
-    form.distro.disabled = handson;
-    form.cni.disabled = handson;
+    if (ambient) {
+      form.distro.value = "kubeadm";
+      form.cni.value = "flannel";
+      if (profileChanged) { form.workers.value = 1; if (!form.name.value) form.name.value = "istio-ambient"; }
+    }
+    profileChanged = false;
+    form.distro.disabled = handson || ambient;
+    form.cni.disabled = handson || ambient;
     document.getElementById("f-profile-note").innerHTML = handson
       ? html`<a href="https://github.com/cloudnativedaysjp/cnd-handson" target="_blank" rel="noopener">cnd-handson</a> の
         chapter_cluster-create の環境 (Kubernetes v1.36、Cilium、Envoy Gateway、Gateway handson-gateway) を作り、
         ホストの 80・8080・8443・18080・18443 番をクラスタにつなぎます (ハンズオン用のクラスタは同時に 1 つまで)。
         Prometheus や KubeVirt まで進めるなら、ワーカーは large がおすすめです。`
-      : "";
+      : ambient
+        ? html`chapter_istio-ambient-mode の 2 つ目のクラスタ (kind の既定と同じく Cilium 無し、kube-proxy あり) を、Kubernetes v1.36・flannel で作ります。
+          StorageClass standard と、ホストの 28080 番 → Kiali (NodePort 32766) も用意します。
+          ハンズオン用のクラスタのターミナルを開き直すと、kind-istio-ambient のコンテキストで使えます。`
+        : "";
     const d = distros.find((x) => x.name === form.distro.value);
-    form.version.placeholder = handson ? "v1.36" : d.defaultVersion;
+    form.version.placeholder = handson || ambient ? "v1.36" : d.defaultVersion;
     const talos = d.name === "talos";
     const cilium = form.cni.value === "cilium";
     form.hubble.disabled = !cilium || handson;
@@ -292,7 +304,8 @@ async function viewNewCluster() {
   };
   form.distro.addEventListener("change", sync);
   form.cni.addEventListener("change", sync);
-  form.profile.addEventListener("change", sync);
+  let profileChanged = false;
+  form.profile.addEventListener("change", () => { profileChanged = true; sync(); });
   sync();
 
   form.addEventListener("submit", async (e) => {
@@ -354,12 +367,18 @@ const HANDSON_HOSTS = ["hello-world", "rollout", "blue-green", "app", "prometheu
   "headlamp", "argocdupdate", "app-rollouts", "app-preview-rollouts", "kiali", "kiali-ambient", "app-cilium",
   "hubble-cilium", "pyroscope", "troubleshoot", "cnd-web"];
 
-function handsonCard(c, host) {
+function handsonCard(c, host, progress, ambient) {
   const ip = (host && host.lanAddress) || "<ミニPC の IP>";
   const hosts = HANDSON_HOSTS.map((h) => `${ip}    ${h}.example.com`).join("\n");
+  const done = progress ? Object.keys(progress.done).length : 0;
   return html`<div class="card">
     <h2>CloudNative Days のハンズオン</h2>
-    <div class="actions spaced-bottom"><a class="button primary" href="#/clusters/${encodeURIComponent(c.name)}/handson">資料とターミナルを並べて開く</a></div>
+    <div class="actions spaced-bottom"><a class="button primary" href="#/clusters/${encodeURIComponent(c.name)}/handson">資料とターミナルを並べて開く</a>
+      ${ambient
+        ? html`<a class="button" href="#/clusters/${encodeURIComponent(ambient.name)}">Istio ambient の章のクラスタ (${ambient.name})</a>`
+        : html`<button type="button" id="ho-ambient" title="chapter_istio-ambient-mode の 2 つ目のクラスタ (Cilium 無し) を作ります">Istio ambient の章のクラスタを作る</button>`}</div>
+    ${progress ? html`<div class="spaced-bottom"><p>進み具合: <b>${done} / ${progress.total}</b> 章</p>
+      <div class="meter"><span data-pct="${pct(done, progress.total)}"></span></div></div>` : ""}
     <p><a href="https://github.com/cloudnativedaysjp/cnd-handson" target="_blank" rel="noopener">cnd-handson</a> の
       chapter_cluster-create (kind・Cilium・Envoy Gateway・Gateway) までは済んでいます。
       <code>helmfile sync -f helm/helmfile.yaml</code> は実行せず、「アプリケーションのデプロイ」から進めてください。
@@ -383,6 +402,16 @@ async function viewCluster(name) {
     api("GET", `/api/clusters/${encodeURIComponent(name)}/snapshots`).catch(() => null), // 使えなければカードを出さない
     api("GET", "/api/host").catch(() => null),
   ]);
+  // ハンズオン用のクラスタ: 進み具合と、Istio ambient の章の 2 つ目のクラスタ
+  let progress = null, ambient = null;
+  if (c.profile === "cnd-handson") {
+    const [p, all] = await Promise.all([
+      api("GET", `/api/clusters/${encodeURIComponent(name)}/handson/progress`).catch(() => null),
+      api("GET", "/api/clusters").catch(() => []),
+    ]);
+    progress = p;
+    ambient = all.find((x) => x.profile === "cnd-handson-ambient") || null;
+  }
   if (!serialState.machine || !c.machines.some((m) => m.name === serialState.machine)) {
     serialState.machine = c.machines[0] ? c.machines[0].name : "";
   }
@@ -408,7 +437,11 @@ async function viewCluster(name) {
       <p class="hint spaced-top">「SSH 経由用の kubeconfig${c.distro === "talos" ? " / talosconfig" : ""}」は、PC で <code>ssh -N -D 1080 &lt;ユーザー&gt;@&lt;ミニPC&gt;</code> をつないだまま、
         PC の kubectl${c.distro === "talos" ? " / talosctl" : ""} で使います (クラスタがいくつあっても SSH は 1 本でよい)。ミニPC の上では普通の kubeconfig を使います。</p>
     </div>
-    ${c.profile === "cnd-handson" ? handsonCard(c, host) : ""}
+    ${c.profile === "cnd-handson" ? handsonCard(c, host, progress, ambient) : ""}
+    ${c.profile === "cnd-handson-ambient" ? html`<div class="card"><h2>Istio ambient の章のクラスタ</h2>
+      <p>ハンズオンの chapter_istio-ambient-mode で使う 2 つ目のクラスタです (Cilium 無し、kube-proxy あり)。
+        ハンズオン用のクラスタのターミナルを開き直すと、<code>kind-istio-ambient</code> のコンテキストで使えます。
+        Kiali はホストの 28080 番 (<code>http://kiali-ambient.example.com:28080</code>) で開けます。章を終えたら、このクラスタは削除して構いません。</p></div>` : ""}
     <div class="card">
       <h2>概要</h2>
       <dl class="kv">
@@ -519,6 +552,17 @@ async function viewCluster(name) {
       render();
     } catch (err) { toast(err.message, true); b.disabled = false; }
   }));
+  const ambientBtn = document.getElementById("ho-ambient");
+  if (ambientBtn) ambientBtn.addEventListener("click", async () => {
+    // chapter_istio-ambient-mode の 2 つ目のクラスタ。名前は kind の istio-ambient に合わせる
+    ambientBtn.disabled = true;
+    ambientBtn.textContent = "作成中…";
+    try {
+      const a = await api("POST", "/api/clusters", { name: "istio-ambient", profile: "cnd-handson-ambient", worker: c.worker });
+      toast(`クラスタ ${a.name} を作りました。準備ができたら、ハンズオンのターミナルを開き直してください`);
+      render();
+    } catch (err) { toast(err.message, true); ambientBtn.disabled = false; ambientBtn.textContent = "Istio ambient の章のクラスタを作る"; }
+  });
   app.querySelectorAll("[data-del-forward]").forEach((b) => b.addEventListener("click", async () => {
     try { await api("DELETE", `/api/clusters/${enc}/forwards/${b.dataset.delForward}`); toast("転送を削除しました"); render(); } catch (err) { toast(err.message, true); }
   }));
@@ -1012,7 +1056,10 @@ function decorateDoc(el, paste) {
 async function viewHandson(name, chapterId, file) {
   setNav("");
   const enc = encodeURIComponent(name);
-  const chapters = await api("GET", "/api/handson/chapters");
+  const [chapters, progress] = await Promise.all([
+    api("GET", "/api/handson/chapters"),
+    api("GET", `/api/clusters/${enc}/handson/progress`).catch(() => null), // 覚えられなければ出さない
+  ]);
   if (!chapterId) {
     const saved = (storageGet(`${HANDSON_KEY}.${name}`) || "").split("/");
     if (chapters.some((c) => c.id === saved[0])) [chapterId, file] = saved;
@@ -1028,27 +1075,61 @@ async function viewHandson(name, chapterId, file) {
             <span id="ho-docs" class="inline"></span>
             <a class="button" id="ho-source" target="_blank" rel="noopener">GitHub で開く</a>
           </div>
+          ${progress ? html`<div class="inline spaced-top"><button type="button" id="ho-done"></button>
+            <span class="hint" id="ho-count"></span></div>` : ""}
           <p class="hint">資料は <a href="https://github.com/cloudnativedaysjp/cnd-handson" target="_blank" rel="noopener">cloudnativedaysjp/cnd-handson</a> から取っています。
             コマンドの「ターミナルに貼る」で右に貼り、Enter で実行します。</p>
         </div>
         <div id="ho-notes"></div>
         <div class="card md" id="ho-doc"><p class="hint">読み込み中…</p></div>
+        ${progress ? html`<div class="card"><div class="actions"><button type="button" class="primary" id="ho-next">この章を終えて次の章へ</button></div></div>` : ""}
       </div>
       <div>
-        <div class="inline spaced-bottom"><strong>ターミナル</strong> <span class="badge" id="term-status">未接続</span> <button id="term-reconnect" hidden>再接続</button></div>
+        <div class="inline spaced-bottom"><strong>ターミナル</strong> <span class="badge" id="term-status">未接続</span> <button id="term-reconnect" hidden>再接続</button>
+          <button type="button" id="term-reopen" title="kubeconfig を読み直します (Istio ambient の章のクラスタを作ったあとなど)">開き直す</button></div>
         <div class="term-wrap" id="term"></div>
       </div>
     </div>`;
 
   app.classList.add("wide");
   await loadXterm();
-  const closeTerm = mountTerminal(document.getElementById("term"), name, document.getElementById("term-status"), document.getElementById("term-reconnect"));
+  let closeTerm = null;
+  const openTerm = () => {
+    if (closeTerm) closeTerm();
+    document.getElementById("term").replaceChildren();
+    closeTerm = mountTerminal(document.getElementById("term"), name, document.getElementById("term-status"), document.getElementById("term-reconnect"));
+  };
+  openTerm();
+  document.getElementById("term-reopen").addEventListener("click", openTerm);
+  const paste = (text) => closeTerm.paste(text);
   teardown = () => { closeTerm(); app.classList.remove("wide"); };
+
+  // 進み具合 (終えた章)。章のメニューに ✓ を付け、「この章を終えた」で切り替える
+  const done = progress ? progress.done : {};
+  let currentId = chapterId;
+  const showProgress = () => {
+    const sel = document.getElementById("ho-chapter");
+    chapters.forEach((c, i) => { sel.options[i].textContent = `${i}. ${done[c.id] ? "✓ " : ""}${c.title}`; });
+    if (!progress) return;
+    const n = Object.keys(done).length;
+    document.getElementById("ho-count").textContent = `進み具合 ${n} / ${progress.total} 章`;
+    const b = document.getElementById("ho-done");
+    b.textContent = done[currentId] ? "✓ 終えた章 (取り消す)" : "この章を終えた";
+    b.classList.toggle("primary", !done[currentId]);
+  };
+  const markDone = async (id, value) => {
+    const r = await api("PUT", `/api/clusters/${enc}/handson/progress/${encodeURIComponent(id)}`, { done: value });
+    Object.keys(done).forEach((k) => delete done[k]);
+    Object.assign(done, r.done);
+    showProgress();
+  };
 
   const docEl = document.getElementById("ho-doc");
   // 章を変えてもターミナルはつないだまま (hashchange を起こさないように replaceState で URL だけ変える)
   const load = async (id, f, anchor) => {
     const c = chapters.find((x) => x.id === id);
+    currentId = id;
+    showProgress();
     f = f && c.docs.some((d) => d.file === f) ? f : c.docs[0].file;
     document.getElementById("ho-chapter").value = id;
     history.replaceState(null, "", `#/clusters/${enc}/handson/${encodeURIComponent(id)}/${encodeURIComponent(f)}`);
@@ -1065,7 +1146,7 @@ async function viewHandson(name, chapterId, file) {
       const page = await api("GET", `/api/handson/chapters/${encodeURIComponent(id)}?doc=${encodeURIComponent(f)}`);
       document.getElementById("ho-source").href = page.source;
       docEl.innerHTML = page.html; // サーバーで決まったタグと属性だけにしてある
-      decorateDoc(docEl, closeTerm.paste);
+      decorateDoc(docEl, paste);
       const target = anchor && document.getElementById(anchor);
       if (target) target.scrollIntoView(); else window.scrollTo(0, 0);
     } catch (err) {
@@ -1074,6 +1155,17 @@ async function viewHandson(name, chapterId, file) {
     }
   };
   document.getElementById("ho-chapter").addEventListener("change", (e) => load(e.target.value));
+  if (progress) {
+    document.getElementById("ho-done").addEventListener("click", () => markDone(currentId, !done[currentId]).catch((err) => toast(err.message, true)));
+    document.getElementById("ho-next").addEventListener("click", async () => {
+      try {
+        await markDone(currentId, true);
+        const i = chapters.findIndex((c) => c.id === currentId);
+        if (i + 1 < chapters.length) load(chapters[i + 1].id);
+        else toast("最後の章まで終えました。おつかれさまでした");
+      } catch (err) { toast(err.message, true); }
+    });
+  }
   document.getElementById("ho-docs").addEventListener("click", (e) => {
     const b = e.target.closest("[data-doc]");
     if (b) load(document.getElementById("ho-chapter").value, b.dataset.doc);
