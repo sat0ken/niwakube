@@ -1,0 +1,87 @@
+id: tr-disk-pressure
+exam: トラブルシューティング
+domain: ノード
+title: ディスクが足りなくなったワーカー
+weight: 7
+requires: kubeadm
+namespaces: [disk-app]
+setup: |
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: disk-app
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: web
+    namespace: disk-app
+  spec:
+    replicas: 1
+    selector:
+      matchLabels:
+        app: web
+    template:
+      metadata:
+        labels:
+          app: web
+      spec:
+        containers:
+          - name: web
+            image: registry.k8s.io/e2e-test-images/agnhost:2.39
+            args: ["netexec", "--http-port=8080"]
+nodeSetup:
+  # ルートのファイルシステムの空きが 7% になるまで、大きなファイルを置く (kubelet の既定の退避のしきい値は 10%)
+  - node: worker
+    run: |
+      set -e
+      sudo mkdir -p /var/lib/backup
+      read -r total avail < <(df --output=size,avail -B1 / | tail -n 1)
+      size=$((avail - total * 7 / 100))
+      if [ "$size" -gt 0 ]; then sudo fallocate -l "$size" /var/lib/backup/old-snapshot.img; fi
+cleanup:
+  - node: worker
+    run: sudo rm -f /var/lib/backup/old-snapshot.img
+task: |
+  ワーカーのノードで Pod が Evicted になり、新しい Pod も載らなくなりました。
+  Namespace disk-app の Deployment web の Pod も動いていません。
+
+  原因を調べて直し、web の Pod が動くようにしてください。ワーカーに残っている大事なデータは消さないこと
+  (消してよいのは、この問題のために置かれた不要なファイルだけです)。
+
+  (直してから、ノードの状態が戻るまで最大 5 分ほどかかります)
+checks:
+  - description: ワーカーの DiskPressure が False
+    apiVersion: v1
+    kind: Node
+    name: '{{worker}}'
+    jsonpath: '{.status.conditions[?(@.type=="DiskPressure")].status}'
+    equals: "False"
+  - description: 不要な大きいファイルを消した
+    node: worker
+    run: test ! -e /var/lib/backup/old-snapshot.img
+  - description: web の Pod が Ready
+    apiVersion: apps/v1
+    kind: Deployment
+    namespace: disk-app
+    name: web
+    jsonpath: '{.status.readyReplicas}'
+    equals: "1"
+hint: |
+  kubectl describe node で Conditions と Taints を見ます。
+  ssh worker で df -h と du を使い、何がディスクを使っているかを探します (sudo du -xh / --max-depth=2 | sort -h など)。
+solution: |
+  kubectl describe node <ワーカー> で DiskPressure が True、taint node.kubernetes.io/disk-pressure:NoSchedule が付いています。
+  kubelet は空きが 10% を切ると、Pod を退避させ、新しい Pod を載せなくなります。
+
+  ssh worker
+  df -h /                                   # 空きがわずか
+  sudo du -xh / --max-depth=3 2>/dev/null | sort -h | tail
+  ls -lh /var/lib/backup                    # old-snapshot.img が大半を使っている
+  sudo rm /var/lib/backup/old-snapshot.img
+
+  空きが戻っても、kubelet は状態が揺れないよう、しばらく (既定 5 分) DiskPressure を True のままにします。
+  False に戻ると taint が外れ、web の Pod が載ります。Evicted の Pod は kubectl -n disk-app delete pod --field-selector=status.phase=Failed で片付けられます。
+answerRun:
+  - node: worker
+    run: sudo rm -f /var/lib/backup/old-snapshot.img

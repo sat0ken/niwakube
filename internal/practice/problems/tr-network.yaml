@@ -1,0 +1,55 @@
+id: tr-network
+exam: トラブルシューティング
+domain: ネットワーク
+title: API サーバーに届かなくなったワーカー
+weight: 7
+nodeSetup:
+  # ワーカーから API サーバー (6443) への通信を、nftables で捨てる
+  - node: worker
+    run: |
+      sudo nft -f - <<'EOF'
+      table inet hardening {
+        chain output {
+          type filter hook output priority 0; policy accept;
+          tcp dport 6443 drop
+        }
+      }
+      EOF
+cleanup:
+  - node: worker
+    run: |
+      sudo nft delete table inet hardening 2>/dev/null || true
+      true
+task: |
+  ワーカーのノードが NotReady になりました。kubelet も containerd も動いていて、ノードの電源も入っています。
+  誰かがワーカーに「セキュリティ強化」の設定を入れたようです。
+
+  原因を調べて直し、ワーカーを Ready に戻してください。
+
+  (NotReady になるまで 1 分ほどかかります)
+checks:
+  - description: ワーカーが Ready
+    apiVersion: v1
+    kind: Node
+    name: '{{worker}}'
+    jsonpath: '{.status.conditions[?(@.type=="Ready")].status}'
+    equals: "True"
+  - description: ワーカーから API サーバーへの通信を捨てる設定が無い
+    node: worker
+    run: "! sudo nft list ruleset | grep -q 'dport 6443 drop'"
+hint: |
+  ssh worker で kubelet のログ (sudo journalctl -u kubelet -e) を見ると、API サーバーにつながらないエラーが出ています。
+  ワーカーから API サーバーのアドレスとポートに届くか (curl -k https://<CP の IP>:6443/healthz) を確かめ、
+  ノードのパケットフィルター (sudo nft list ruleset) を見ます。
+solution: |
+  ssh worker
+  sudo journalctl -u kubelet -e             # 6443 への接続がタイムアウトしている
+  curl -k -m 5 https://<CP の IP>:6443/healthz   # 届かない
+  sudo nft list ruleset                     # table inet hardening に tcp dport 6443 drop がある
+  sudo nft delete table inet hardening
+
+  kubelet は API サーバーに届くと状態の報告を再開し、ノードは Ready に戻ります。
+  Kubernetes や CNI も nftables / iptables のルールを作るので、消すのは原因のテーブルやルールだけにします。
+answerRun:
+  - node: worker
+    run: sudo nft delete table inet hardening

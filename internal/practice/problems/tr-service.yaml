@@ -1,0 +1,112 @@
+id: tr-service
+exam: トラブルシューティング
+domain: アプリケーション
+title: Service からアプリに届かない
+weight: 5
+namespaces: [svc-app]
+setup: |
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: svc-app
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: web
+    namespace: svc-app
+  spec:
+    replicas: 2
+    selector:
+      matchLabels:
+        app: web
+    template:
+      metadata:
+        labels:
+          app: web
+      spec:
+        containers:
+          - name: web
+            image: registry.k8s.io/e2e-test-images/agnhost:2.39
+            args: ["netexec", "--http-port=8080"]
+            ports:
+              - containerPort: 8080
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: web
+    namespace: svc-app
+  spec:
+    selector:
+      app: frontend
+    ports:
+      - port: 8080
+        targetPort: 80
+  ---
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: client
+    namespace: svc-app
+  spec:
+    containers:
+      - name: client
+        image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+        command: ["sleep", "86400"]
+task: |
+  Namespace svc-app の Pod client から Service web に接続すると、つながりません。
+  Deployment web の Pod は 2 つとも動いています。
+
+    kubectl -n svc-app exec client -- wget -qO- -T 5 http://web:8080/hostname
+
+  Deployment web は変えずに、client から http://web:8080 で web の Pod に届くようにしてください。
+checks:
+  - description: Service web の selector が app=web
+    apiVersion: v1
+    kind: Service
+    namespace: svc-app
+    name: web
+    jsonpath: '{.spec.selector.app}'
+    equals: web
+  - description: Service web の転送先が Pod の 8080
+    apiVersion: v1
+    kind: Service
+    namespace: svc-app
+    name: web
+    jsonpath: '{.spec.ports[0].targetPort}'
+    equals: "8080"
+  - description: Pod 2 つがエンドポイントになっている
+    apiVersion: discovery.k8s.io/v1
+    kind: EndpointSlice
+    namespace: svc-app
+    selector: kubernetes.io/service-name=web
+    jsonpath: '{.items[*].endpoints[?(@.conditions.ready==true)].targetRef.kind}'
+    equals: Pod Pod
+hint: |
+  Service に振り分け先があるかは kubectl get endpointslices で分かります。
+  空なら Service の selector と Pod のラベル、あるなら転送先のポートと、Pod が実際に待ち受けているポートを比べます。
+solution: |
+  kubectl -n svc-app get endpointslices -l kubernetes.io/service-name=web → エンドポイントが空です。
+  kubectl -n svc-app get svc web -o yaml と kubectl -n svc-app get pods --show-labels を比べると、
+  Service の selector は app: frontend、Pod のラベルは app: web で合っていません。
+
+  さらに、targetPort が 80 ですが、Pod は 8080 で待ち受けています (コンテナの args の --http-port=8080)。
+
+  kubectl -n svc-app edit service web
+    selector:  app: frontend  →  app: web
+    targetPort: 80            →  8080
+
+  直すと EndpointSlice に Pod 2 つが入り、client から届くようになります。
+answer: |
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: web
+    namespace: svc-app
+  spec:
+    selector:
+      app: web
+    ports:
+      - port: 8080
+        targetPort: 8080

@@ -363,12 +363,25 @@ curl -s -X POST localhost:8080/api/clusters/demo/snapshots/before-upgrade/restor
 - 進み具合はクラスタの `operation` に出る。クラスタを消すと、そのスナップショットも消える
 - 別の名前のクラスタとして複製することはできない (ノードの IP やホスト名が証明書と etcd に入っているため)
 
-### 練習問題 (CKA / CKAD)
+### 練習問題 (CKA / CKAD / トラブルシューティング)
 
 Web UI の「練習」で、本物のクラスタを使って CKA / CKAD の練習ができる。問題を開くと左に問題文、右にクラスタのターミナルが出る。
 「出題する」で問題の Namespace を作り直し、kubectl で解いたら「採点」を押すと、項目ごとの合否と点数が出る。
 
-- 問題は公開されている出題範囲に沿ったオリジナル (本物の試験問題ではない)。今は CKA の 8 問と CKAD の 12 問
+**トラブルシューティングの課題** (6 問) では、niwakube がクラスタをわざと壊し、原因を探して直す。VM のノードを丸ごと持っている niwakube ならではの題材。
+
+| 課題 | 壊すもの | クラスタ |
+|---|---|---|
+| コンテナランタイムが止まったワーカー | ワーカーの containerd を mask して止める | kubeadm |
+| Service の名前が引けない | CoreDNS の設定のクラスタのドメインを書き間違える | kubeadm |
+| Pod が Pending のまま動かない | kube-scheduler の static Pod のマニフェストを書き間違える | kubeadm |
+| ディスクが足りなくなったワーカー | ワーカーのディスクを空き 7% まで埋める (DiskPressure) | kubeadm |
+| API サーバーに届かなくなったワーカー | ワーカーの nftables で 6443 への通信を捨てる | kubeadm / k3s |
+| Service からアプリに届かない | Service の selector と targetPort を間違える | どれでも |
+
+壊したものは、ほかの問題を出すとき (全問の `cleanup`) に元に戻る。
+
+- 問題は公開されている出題範囲に沿ったオリジナル (本物の試験問題ではない)。今は CKA の 8 問、CKAD の 12 問、トラブルシューティングの 6 問
 - CKA の問題の多くはノードに入って解く (etcd のバックアップと復元、kubelet の故障、static Pod、taint、drain、アップグレード)。kubeadm のクラスタで、
   ターミナルから `ssh cp` / `ssh worker` で入れる。ノードの鍵はクラスタを作るときに作るので、この機能より前に作ったクラスタでは使えない
 - kubeadm のアップグレードの問題は、最新より 1 つ古いマイナーバージョン (`"version":"v1.36"` など) で作ったクラスタで出せる。

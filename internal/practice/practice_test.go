@@ -3,6 +3,10 @@ package practice
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -582,5 +586,60 @@ func TestSetupWaitsForDefaultServiceAccount(t *testing.T) {
 	s.nsWait = 50 * time.Millisecond
 	if err := s.Setup(context.Background(), "demo", "ckad-configmap-env"); err == nil || !strings.Contains(err.Error(), "default service account") {
 		t.Errorf("want a wait error, got %v", err)
+	}
+}
+
+// ノードで動かすスクリプトは、bash の文法として正しいこと (出題・後片付け・解答・採点)。
+func TestNodeScriptsParse(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	ps, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, p := range ps {
+		var scripts []string
+		for _, steps := range [][]Step{p.NodeSetup, p.Cleanup, p.AnswerRun} {
+			for _, st := range steps {
+				scripts = append(scripts, st.Run)
+			}
+		}
+		for _, c := range p.Checks {
+			if c.Run != "" {
+				scripts = append(scripts, c.Run)
+			}
+		}
+		for i, sc := range scripts {
+			f := filepath.Join(dir, fmt.Sprintf("%s-%d.sh", p.ID, i))
+			if err := os.WriteFile(f, []byte(sc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("bash", "-n", f).CombinedOutput(); err != nil {
+				t.Errorf("%s script %d: %v\n%s", p.ID, i, err, out)
+			}
+		}
+	}
+}
+
+func TestTroubleshootingProblems(t *testing.T) {
+	ps, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, p := range ps {
+		if p.Exam != ExamTroubleshooting {
+			continue
+		}
+		n++
+		// わざと壊す課題は、壊したものを必ず元に戻せること (ほかの問題を出すときに cleanup が戻す)
+		if p.usesNodes() && len(p.Cleanup) == 0 && len(p.NodeSetup) > 0 {
+			t.Errorf("%s breaks a node but has no cleanup", p.ID)
+		}
+	}
+	if n < 5 {
+		t.Errorf("want at least 5 troubleshooting problems, got %d", n)
 	}
 }
