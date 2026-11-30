@@ -344,6 +344,10 @@ func (s *Service) normalize(req *CreateRequest) (distro.Distro, error) {
 			}
 		}
 	}
+	// ハンズオン用のクラスタは VM で作る (ハンズオンの環境 = 自分のカーネルを持つノードに合わせる)
+	if req.Profile != "" && !caps.OwnKernel {
+		return nil, invalid("profile %s needs a backend with its own kernel (VM), not %s", req.Profile, name)
+	}
 	// Cilium の eBPF はホストのカーネルを共有するコンテナ型では他のクラスタとぶつかるので、VM 型に限る
 	if req.CNI == distro.CNICilium && !caps.OwnKernel {
 		return nil, invalid("cni cilium needs a backend with its own kernel; use cni: flannel with backend %s", name)
@@ -954,6 +958,9 @@ func (s *Service) addonManifests(rec *store.Cluster) []addons.Manifest {
 	}
 	ls := s.localStorage(rec)
 	opts := addons.StorageOptions{LocalPath: !ls.Builtin, LocalPathDir: ls.Dir, PrivilegedNamespace: ls.PrivilegedNamespace}
+	if rec.Spec.Profile == ProfileHandsonAmbient {
+		opts.LocalPathAliases = []string{"standard"} // kind の既定の StorageClass の名前 (ハンズオンの values が使う)
+	}
 	if s.nfsEnabled() {
 		opts.NFSServer, opts.NFSShare = s.cfg.NFS.Server.String(), s.nfsDir(rec.Name)
 	}
@@ -978,8 +985,11 @@ func (s *Service) nfsEnabled() bool { return s.cfg.NFS.Root != "" && s.cfg.NFS.S
 // nfsDir はクラスタの NFS のディレクトリ (ホスト上のパス。NFS の share も同じパス)。
 func (s *Service) nfsDir(cluster string) string { return filepath.Join(s.cfg.NFS.Root, cluster) }
 
-func (s *Service) storageClasses(*store.Cluster) []string {
+func (s *Service) storageClasses(rec *store.Cluster) []string {
 	out := []string{"local-path"}
+	if rec != nil && rec.Spec.Profile == ProfileHandsonAmbient {
+		out = append(out, "standard")
+	}
 	if s.nfsEnabled() {
 		out = append(out, "niwakube-nfs")
 	}

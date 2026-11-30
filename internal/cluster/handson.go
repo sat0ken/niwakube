@@ -20,14 +20,48 @@ import (
 //   - ホストの 80・8080・8443・18080・18443 から CP の NodePort への転送
 const ProfileHandson = "cnd-handson"
 
+// ProfileHandsonAmbient はハンズオンの chapter_istio-ambient-mode の 2 つ目のクラスタ。
+// ハンズオンは kind の既定 (kindnet と kube-proxy、Cilium 無し) でワーカー 1 台のクラスタを作り、
+// ホストの 28080 を Kiali の NodePort 32766 につなぐ。niwakube では kubeadm + flannel (kube-proxy あり) で同じ形にする。
+// Kiali の PVC が使う StorageClass standard (kind の既定の名前) も local-path で用意する。
+const ProfileHandsonAmbient = "cnd-handson-ambient"
+
+// ハンズオンのターミナルの kubeconfig のコンテキスト名 (資料の kubectl config use-context がそのまま使えるように)
+const (
+	handsonContext        = "kind-kind"
+	handsonAmbientContext = "kind-istio-ambient"
+)
+
+type profilePort struct {
+	HostPort, NodePort int
+	What               string
+}
+
+// profileForwards は Profile がつなぐホストのポート (ホスト → CP の NodePort)。
+func profileForwards(profile string) []profilePort {
+	switch profile {
+	case ProfileHandson:
+		var out []profilePort
+		for _, p := range distro.HandsonNodePorts {
+			out = append(out, profilePort{p.HostPort, p.NodePort, p.What})
+		}
+		return out
+	case ProfileHandsonAmbient:
+		return []profilePort{{28080, 32766, "Kiali (chapter_istio-ambient-mode)"}}
+	}
+	return nil
+}
+
 // applyProfile は Profile の既定値を入れ、合わない指定を断る。
 func applyProfile(req *CreateRequest) error {
 	switch req.Profile {
 	case "":
 		return nil
 	case ProfileHandson:
+	case ProfileHandsonAmbient:
+		return applyAmbientProfile(req)
 	default:
-		return invalid("unknown profile %q (choose %s)", req.Profile, ProfileHandson)
+		return invalid("unknown profile %q (choose %s or %s)", req.Profile, ProfileHandson, ProfileHandsonAmbient)
 	}
 	if req.Distro == "" {
 		req.Distro = kubeadm.Name
@@ -52,9 +86,34 @@ func applyProfile(req *CreateRequest) error {
 	return nil
 }
 
-// checkProfileForwards は、ハンズオンが使うホストのポートが空いているか確かめる (クラスタを作る前に)。
+func applyAmbientProfile(req *CreateRequest) error {
+	if req.Distro == "" {
+		req.Distro = kubeadm.Name
+	}
+	if req.Distro != kubeadm.Name {
+		return invalid("profile %s uses kubeadm (like kind in the hands-on), not %s", ProfileHandsonAmbient, req.Distro)
+	}
+	if req.Version == "" {
+		req.Version = distro.HandsonKubernetesVersion
+	}
+	if req.CNI == "" {
+		req.CNI = distro.CNIFlannel
+	}
+	if req.CNI != distro.CNIFlannel {
+		// Istio ambient の章は Cilium の無いクラスタで進める (Cilium と ztunnel の組み合わせを避けている)
+		return invalid("profile %s needs cni: flannel (the chapter avoids Cilium)", ProfileHandsonAmbient)
+	}
+	if req.Workers == nil {
+		one := 1
+		req.Workers = &one
+	}
+	return nil
+}
+
+// checkProfileForwards は、Profile が使うホストのポートが空いているか確かめる (クラスタを作る前に)。
 func (s *Service) checkProfileForwards(ctx context.Context, profile string) error {
-	if profile != ProfileHandson {
+	ports := profileForwards(profile)
+	if len(ports) == 0 {
 		return nil
 	}
 	fs, err := s.store.ListForwards(ctx, "")
@@ -62,7 +121,7 @@ func (s *Service) checkProfileForwards(ctx context.Context, profile string) erro
 		return err
 	}
 	for _, f := range fs {
-		for _, p := range distro.HandsonNodePorts {
+		for _, p := range ports {
 			if f.Proto == "tcp" && f.HostPort == p.HostPort {
 				return fmt.Errorf("host port %d (%s) is already forwarded to cluster %s; delete that forward or cluster first: %w",
 					p.HostPort, p.What, f.Cluster, store.ErrExists)
@@ -72,13 +131,14 @@ func (s *Service) checkProfileForwards(ctx context.Context, profile string) erro
 	return nil
 }
 
-// addProfileForwards はハンズオンのポートの転送を作る (ホスト → CP の NodePort)。
+// addProfileForwards は Profile のポートの転送を作る (ホスト → CP の NodePort)。
 func (s *Service) addProfileForwards(ctx context.Context, rec *store.Cluster) error {
-	if rec.Spec.Profile != ProfileHandson {
+	ports := profileForwards(rec.Spec.Profile)
+	if len(ports) == 0 {
 		return nil
 	}
 	cp := s.cpNode(rec, 1).IP
-	for _, p := range distro.HandsonNodePorts {
+	for _, p := range ports {
 		f := &store.Forward{Proto: "tcp", HostPort: p.HostPort, Cluster: rec.Name, TargetIP: cp, TargetPort: p.NodePort, CreatedAt: time.Now()}
 		if err := s.store.InsertForward(ctx, f); err != nil {
 			return err
@@ -87,8 +147,65 @@ func (s *Service) addProfileForwards(ctx context.Context, rec *store.Cluster) er
 	if err := s.applyForwards(ctx); err != nil {
 		return fmt.Errorf("apply forwards: %w", err)
 	}
-	s.log.Info("hands-on port forwards added", "cluster", rec.Name, "target", cp)
+	s.log.Info("hands-on port forwards added", "cluster", rec.Name, "profile", rec.Spec.Profile, "target", cp)
 	return nil
+}
+
+// TerminalKubeconfig はターミナルに渡す kubeconfig。ハンズオン用のクラスタでは、資料と同じコンテキスト名
+// (kind-kind) にし、chapter_istio-ambient-mode の 2 つ目のクラスタがあれば kind-istio-ambient として足す。
+func (s *Service) TerminalKubeconfig(ctx context.Context, name string) ([]byte, error) {
+	rec, err := s.store.GetCluster(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if rec.Spec.Profile != ProfileHandson {
+		return s.Kubeconfig(ctx, name)
+	}
+	e, err := s.kubeconfigEntry(ctx, name, "")
+	if err != nil {
+		return nil, err
+	}
+	e.context.Name = handsonContext
+	entries := []kubeconfigEntry{e}
+	recs, err := s.store.ListClusters(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range recs {
+		if r.Spec.Profile != ProfileHandsonAmbient {
+			continue
+		}
+		a, err := s.kubeconfigEntry(ctx, r.Name, "")
+		if err != nil {
+			return nil, err
+		}
+		a.context.Name = handsonAmbientContext
+		entries = append(entries, a)
+		break
+	}
+	return marshalKubeconfig(entries)
+}
+
+// ClusterKey はクラスタを作り直しても別物になるキー (名前と作成時刻)。ハンズオンの進み具合などに使う。
+func (s *Service) ClusterKey(ctx context.Context, name string) (string, error) {
+	rec, err := s.store.GetCluster(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	return homeID(rec), nil
+}
+
+// ClusterKeys は今あるクラスタのキーの一覧 (消したクラスタのデータを消すのに使う)。
+func (s *Service) ClusterKeys(ctx context.Context) ([]string, error) {
+	recs, err := s.store.ListClusters(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, homeID(r))
+	}
+	return out, nil
 }
 
 // HandsonHostnames は、ハンズオン (chapter_setup) が PC の hosts に書く名前。

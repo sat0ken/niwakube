@@ -1,4 +1,4 @@
-// Package practice は CKA / CKAD の練習問題を出し、クラスタの状態を見て採点する。
+// Package practice は CKA / CKAD の練習問題とトラブルシューティングの課題を出し、クラスタの状態を見て採点する。
 //
 // 問題は problems/*.yaml に 1 問 1 ファイルで書き、バイナリに埋め込む。本物の試験問題は使わず、
 // 公開されている出題範囲 (CNCF のカリキュラム) に沿ったオリジナルの問題にする。
@@ -40,10 +40,17 @@ var (
 	ErrUnsupported = errors.New("this problem cannot be used on this cluster")
 )
 
+// Exams は問題の種類。CKA / CKAD は試験の出題範囲に沿った問題、トラブルシューティングは niwakube が
+// クラスタをわざと壊し、原因を探して直す課題 (VM のノードをまるごと持っている niwakube ならではの題材)。
+var Exams = []string{"CKA", "CKAD", ExamTroubleshooting}
+
+// ExamTroubleshooting はトラブルシューティングの課題。
+const ExamTroubleshooting = "トラブルシューティング"
+
 // Problem は 1 問。
 type Problem struct {
 	ID     string `json:"id"`
-	Exam   string `json:"exam"`   // CKA | CKAD
+	Exam   string `json:"exam"`   // CKA | CKAD | トラブルシューティング
 	Domain string `json:"domain"` // 出題範囲の分野
 	Title  string `json:"title"`
 	Weight int    `json:"weight"` // 配点
@@ -176,8 +183,8 @@ func (p *Problem) validate() error {
 	switch {
 	case !idRe.MatchString(p.ID):
 		return fmt.Errorf("bad id %q", p.ID)
-	case p.Exam != "CKA" && p.Exam != "CKAD":
-		return fmt.Errorf("exam must be CKA or CKAD, got %q", p.Exam)
+	case !slices.Contains(Exams, p.Exam):
+		return fmt.Errorf("exam must be one of %s, got %q", strings.Join(Exams, ", "), p.Exam)
 	case p.Title == "" || p.Task == "" || p.Domain == "":
 		return errors.New("title, domain and task are required")
 	case p.Weight <= 0:

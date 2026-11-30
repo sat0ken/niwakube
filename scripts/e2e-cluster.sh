@@ -390,6 +390,39 @@ YAML
   curl -fsS "$API/handson/chapters/chapter_cluster-create" | jq -e '.html | contains("<h1")' >/dev/null ||
     die "ハンズオンの資料を取れません"
   echo "    ハンズオンの資料 (chapter_cluster-create): OK"
+
+  # KubeVirt の章: ノードの VM で KVM が使えるか (使えなければ資料どおり useEmulation)。CI は入れ子が深いので知らせるだけ
+  worker_ip=$(curl -fs "$API/clusters/$NAME" | jq -r '.machines[] | select(.role == "worker") | .ip' | head -n 1)
+  if ssh_to "$worker_ip" test -e /dev/kvm; then echo "    ワーカーの /dev/kvm: あり"; else echo "    ワーカーの /dev/kvm: なし (KubeVirt は useEmulation)"; fi
+
+  # 進み具合を覚えて、クラスタを消すと一緒に消えること (消すのは最後の削除で確かめる)
+  curl -fsS -X PUT "$API/clusters/$NAME/handson/progress/chapter_setup" -d '{"done":true}' | jq -e '.done.chapter_setup' >/dev/null ||
+    die "ハンズオンの進み具合を覚えられません"
+  echo "    進み具合: OK"
+fi
+
+# --- Istio ambient の章の 2 つ目のクラスタ: kube-proxy あり、StorageClass standard、ホストの 28080 → NodePort 32766 ---
+if [[ $PROFILE == cnd-handson-ambient ]]; then
+  log "ハンズオン (Istio ambient の章): kube-proxy、StorageClass standard、ホストの 28080 番から NodePort 32766 に届くこと"
+  k -n kube-system get daemonset kube-proxy >/dev/null || die "kube-proxy がありません (kind の既定と同じく要る)"
+  k get daemonset -A -o name | grep -q cilium && die "Cilium が入っています"
+  start=$SECONDS
+  until k get storageclass standard >/dev/null 2>&1; do
+    (( SECONDS - start < 300 )) || die "StorageClass standard がありません"
+    sleep 5
+  done
+  k get storageclass
+  # Kiali の代わりに hello を NodePort 32766 で出す
+  k expose deployment hello --name=kiali-stand-in --type=NodePort --port=8080 \
+    --overrides='{"spec":{"ports":[{"port":8080,"targetPort":8080,"nodePort":32766}]}}'
+  host_ip=$(hostname -I | awk '{print $1}')
+  got=""
+  for _ in $(seq 1 60); do
+    got=$(curl -fsS --max-time 5 "http://$host_ip:28080/hostname" 2>/dev/null) && break
+    sleep 5
+  done
+  [[ $got == hello-* ]] || die "$host_ip:28080 から NodePort 32766 に届きません: $got"
+  echo "    $host_ip:28080 -> NodePort 32766: OK ($got)"
 fi
 
 # pv_pod NAME PVC: PVC をマウントして /data/hello に書き込む Pod を作る

@@ -1,0 +1,52 @@
+id: tr-containerd-down
+exam: トラブルシューティング
+domain: ノード
+title: コンテナランタイムが止まったワーカー
+weight: 7
+requires: kubeadm
+nodeSetup:
+  # 止めるだけでなく mask して、systemctl start では起動しないようにする
+  - node: worker
+    run: sudo systemctl mask --now containerd
+cleanup:
+  - node: worker
+    run: |
+      sudo systemctl unmask containerd >/dev/null 2>&1 || true
+      sudo systemctl enable --now containerd
+task: |
+  ワーカーのノードが NotReady になり、その上の Pod が動かなくなりました。kubelet は動いています。
+  原因を調べて Ready に戻し、ノードを再起動しても同じことが起きないようにしてください。
+
+  (NotReady になるまで 1 分ほどかかります。kubectl get nodes -w で様子を見てください)
+checks:
+  - description: ワーカーの containerd が動いている
+    node: worker
+    run: systemctl is-active --quiet containerd
+  - description: 再起動しても containerd が動く (enabled)
+    node: worker
+    run: systemctl is-enabled --quiet containerd
+  - description: ワーカーが Ready
+    apiVersion: v1
+    kind: Node
+    name: '{{worker}}'
+    jsonpath: '{.status.conditions[?(@.type=="Ready")].status}'
+    equals: "True"
+hint: |
+  kubectl describe node で Ready の Conditions の message を見ると、どこが壊れているかが書いてあります。
+  kubelet が Pod を動かすときに使うもの (CRI のランタイム) を ssh worker で確かめます。
+solution: |
+  kubectl describe node <ワーカー> の Ready の message に「container runtime is down」と出ています。
+
+  ssh worker
+  systemctl status containerd        # masked になっていて、systemctl start では起動しない
+  sudo systemctl unmask containerd
+  sudo systemctl enable --now containerd
+
+  mask は、ユニットを /dev/null に向けて、手でも依存でも起動できなくする設定です。
+  unmask で戻してから enable --now で起動し、再起動後も起動するようにします。
+  kubelet は containerd が戻ると自動でつなぎ直し、ノードは Ready に戻ります。
+answerRun:
+  - node: worker
+    run: |
+      sudo systemctl unmask containerd
+      sudo systemctl enable --now containerd

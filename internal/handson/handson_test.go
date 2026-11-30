@@ -138,3 +138,39 @@ func TestChapters(t *testing.T) {
 		t.Error("chapter_cluster-create must warn about helmfile sync")
 	}
 }
+
+func TestProgress(t *testing.T) {
+	p := &Progress{Dir: t.TempDir() + "/progress"}
+	if m, err := p.Get("cnd-1700000000"); err != nil || len(m) != 0 {
+		t.Fatalf("empty: %v %v", m, err)
+	}
+	m, err := p.Set("cnd-1700000000", "chapter_setup", true)
+	if err != nil || len(m) != 1 {
+		t.Fatalf("set: %v %v", m, err)
+	}
+	first := m["chapter_setup"]
+	if m, _ := p.Set("cnd-1700000000", "chapter_setup", true); !m["chapter_setup"].Equal(first) {
+		t.Error("marking a done chapter again must keep the first time")
+	}
+	p.Set("cnd-1700000000", "chapter_docker", true)
+	if m, _ := p.Set("cnd-1700000000", "chapter_docker", false); len(m) != 1 {
+		t.Errorf("undo: %v", m)
+	}
+	if m, _ := p.Get("cnd-1700000000"); len(m) != 1 || m["chapter_setup"].IsZero() {
+		t.Errorf("persisted: %v", m)
+	}
+	if _, err := p.Set("cnd-1700000000", "chapter_nope", true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown chapter: %v", err)
+	}
+	if _, err := p.Get("../etc"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("bad key: %v", err)
+	}
+	p.Set("old-1600000000", "chapter_setup", true)
+	p.Prune([]string{"cnd-1700000000"})
+	if m, _ := p.Get("old-1600000000"); len(m) != 0 {
+		t.Error("progress of a deleted cluster must be removed")
+	}
+	if m, _ := p.Get("cnd-1700000000"); len(m) != 1 {
+		t.Error("progress of an existing cluster must be kept")
+	}
+}

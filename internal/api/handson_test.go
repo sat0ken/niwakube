@@ -46,3 +46,41 @@ func TestHandsonAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestHandsonProgressAPI(t *testing.T) {
+	h := handson.New()
+	h.Progress = &handson.Progress{Dir: t.TempDir()}
+	ts := newTestServer(t, Options{Handson: h})
+	if resp, body := do(t, http.MethodPost, ts.URL+"/api/clusters", `{"name":"cnd","workers":1}`); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := do(t, http.MethodGet, ts.URL+"/api/clusters/cnd/handson/progress", ""); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"done":{}`) || !strings.Contains(body, `"total":21`) {
+		t.Errorf("empty: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := do(t, http.MethodPut, ts.URL+"/api/clusters/cnd/handson/progress/chapter_setup", `{"done":true}`); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"chapter_setup":"`) {
+		t.Errorf("set: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := do(t, http.MethodGet, ts.URL+"/api/clusters/cnd/handson/progress", ""); !strings.Contains(body, `"chapter_setup"`) {
+		t.Errorf("get: %d %s", resp.StatusCode, body)
+	}
+	for _, c := range []struct {
+		path, body string
+		code       int
+	}{
+		{"/api/clusters/cnd/handson/progress/chapter_nope", `{"done":true}`, http.StatusNotFound},
+		{"/api/clusters/nope/handson/progress/chapter_setup", `{"done":true}`, http.StatusNotFound},
+		{"/api/clusters/cnd/handson/progress/chapter_setup", `not json`, http.StatusBadRequest},
+	} {
+		if resp, body := do(t, http.MethodPut, ts.URL+c.path, c.body); resp.StatusCode != c.code {
+			t.Errorf("%s: want %d, got %d %s", c.path, c.code, resp.StatusCode, body)
+		}
+	}
+	// クラスタを消すと進み具合も消える
+	if resp, _ := do(t, http.MethodDelete, ts.URL+"/api/clusters/cnd", ""); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete: %d", resp.StatusCode)
+	}
+	do(t, http.MethodPost, ts.URL+"/api/clusters", `{"name":"cnd","workers":1}`)
+	if _, body := do(t, http.MethodGet, ts.URL+"/api/clusters/cnd/handson/progress", ""); strings.Contains(body, "chapter_setup") {
+		t.Errorf("a recreated cluster must start over: %s", body)
+	}
+}

@@ -31,6 +31,9 @@ type StorageOptions struct {
 	LocalPathDir string
 	// PrivilegedNamespace は local-path-storage の Namespace を Pod Security の privileged にする (Talos は既定で厳しい)
 	PrivilegedNamespace bool
+	// LocalPathAliases は local-path と同じ provisioner の StorageClass を別の名前でも作る (既定にはしない)。
+	// 例: kind の既定の名前 standard を前提にした manifest のため
+	LocalPathAliases []string
 	// NFSServer / NFSShare が空でなければ csi-driver-nfs を入れ、StorageClass niwakube-nfs を作る
 	NFSServer string
 	NFSShare  string
@@ -82,6 +85,7 @@ func localPath(o StorageOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var aliases []*unstructured.Unstructured
 	for _, obj := range objs {
 		switch obj.GetKind() {
 		case "Namespace":
@@ -109,9 +113,15 @@ func localPath(o StorageOptions) (string, error) {
 			}
 			ann["storageclass.kubernetes.io/is-default-class"] = "true"
 			obj.SetAnnotations(ann)
+			for _, alias := range o.LocalPathAliases {
+				a := obj.DeepCopy()
+				a.SetName(alias)
+				a.SetAnnotations(nil)
+				aliases = append(aliases, a)
+			}
 		}
 	}
-	return encode(objs)
+	return encode(append(objs, aliases...))
 }
 
 func nfs(o StorageOptions) (string, error) {

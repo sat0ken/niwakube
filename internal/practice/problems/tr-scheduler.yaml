@@ -1,0 +1,91 @@
+id: tr-scheduler
+exam: トラブルシューティング
+domain: コントロールプレーン
+title: Pod が Pending のまま動かない
+weight: 8
+requires: kubeadm
+namespaces: [sched]
+setup: |
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: sched
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: web
+    namespace: sched
+  spec:
+    replicas: 0
+    selector:
+      matchLabels:
+        app: web
+    template:
+      metadata:
+        labels:
+          app: web
+      spec:
+        containers:
+          - name: web
+            image: registry.k8s.io/e2e-test-images/agnhost:2.39
+            args: ["netexec", "--http-port=8080"]
+nodeSetup:
+  # kube-scheduler の static Pod のマニフェストを書き間違え、止まってから Deployment を 2 台にする
+  - node: cp
+    run: |
+      set -e
+      K="sudo kubectl --kubeconfig /etc/kubernetes/admin.conf"
+      CRI="sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock"
+      sudo sed -i 's#--kubeconfig=/etc/kubernetes/scheduler\.conf$#--kubeconfig=/etc/kubernetes/scheduler.conff#' /etc/kubernetes/manifests/kube-scheduler.yaml
+      quiet=0
+      for i in $(seq 1 90); do
+        if [ -z "$($CRI ps -q --name '^kube-scheduler$')" ]; then quiet=$((quiet + 1)); else quiet=0; fi
+        [ "$quiet" -ge 5 ] && break
+        sleep 2
+      done
+      $K -n sched scale deployment web --replicas=2 >/dev/null
+cleanup:
+  - node: cp
+    run: |
+      sudo sed -i 's#--kubeconfig=/etc/kubernetes/scheduler\.conff$#--kubeconfig=/etc/kubernetes/scheduler.conf#' /etc/kubernetes/manifests/kube-scheduler.yaml 2>/dev/null || true
+      true
+task: |
+  Namespace sched の Deployment web を 2 台に増やしましたが、Pod が Pending のままで、どのノードにも載りません。
+  ノードには空きがあり、taint や nodeSelector の問題でもありません。
+
+  原因を調べて直し、web の Pod 2 つが動くようにしてください。
+checks:
+  - description: kube-scheduler が Ready
+    apiVersion: v1
+    kind: Pod
+    namespace: kube-system
+    name: 'kube-scheduler-{{cp}}'
+    jsonpath: '{.status.conditions[?(@.type=="Ready")].status}'
+    equals: "True"
+  - description: web の Pod 2 つが Ready
+    apiVersion: apps/v1
+    kind: Deployment
+    namespace: sched
+    name: web
+    jsonpath: '{.status.readyReplicas}'
+    equals: "2"
+hint: |
+  Pending の Pod の Events に、スケジューラーからのメッセージが何も無いことに注目します。
+  kube-system の Pod を見て、コントロールプレーンの部品が動いているか確かめます。
+  kubeadm のコントロールプレーンは static Pod で、マニフェストは CP の /etc/kubernetes/manifests にあります。
+solution: |
+  kubectl -n sched describe pod で Events が空 (FailedScheduling も無い) なので、スケジューラーが動いていません。
+  kubectl -n kube-system get pods で kube-scheduler-<CP> が CrashLoopBackOff になっています。
+  kubectl -n kube-system logs kube-scheduler-<CP> に、scheduler.conff が無いというエラーが出ます。
+
+  ssh cp
+  sudo vi /etc/kubernetes/manifests/kube-scheduler.yaml
+    - --kubeconfig=/etc/kubernetes/scheduler.conff   →   - --kubeconfig=/etc/kubernetes/scheduler.conf
+
+  マニフェストを保存すると、kubelet が kube-scheduler を作り直します。
+  動き出すと、Pending だった Pod がノードに割り当てられます。
+answerRun:
+  - node: cp
+    run: |
+      sudo sed -i 's#--kubeconfig=/etc/kubernetes/scheduler\.conff$#--kubeconfig=/etc/kubernetes/scheduler.conf#' /etc/kubernetes/manifests/kube-scheduler.yaml

@@ -1,6 +1,7 @@
-# 練習問題 (CKA / CKAD)
+# 練習問題 (CKA / CKAD / トラブルシューティング)
 
 niwakube のクラスタで CKA / CKAD の練習をする機能。Web UI の「練習」から使う。
+トラブルシューティングの課題 (`exam: トラブルシューティング`) は、`nodeSetup` でクラスタをわざと壊し、直ったことを採点する。
 
 - 問題は `internal/practice/problems/<id>.yaml` に 1 問 1 ファイルで書き、niwakubed に埋め込む
 - **本物の試験問題は使わない** (受験規約で公開が禁じられている)。
@@ -35,7 +36,7 @@ niwakube のクラスタで CKA / CKAD の練習をする機能。Web UI の「�
 
 ```yaml
 id: ckad-readiness-probe        # ファイル名と同じ。英小文字・数字・-
-exam: CKAD                      # CKA | CKAD
+exam: CKAD                      # CKA | CKAD | トラブルシューティング
 domain: アプリの監視と保守        # カリキュラムの分野
 title: Deployment に readinessProbe を付ける
 weight: 6                       # 配点
@@ -126,3 +127,11 @@ checks:
   (`.status`、コントローラーや kubelet が作るもの、ノードのコマンド、権限 以外) がすべて合格することを確かめる
 - E2E (`scripts/e2e-cluster.sh`) では試さない (全問を解くと時間がかかるため)。本物のクラスタで確かめるときは、
   `POST /api/practice/problems/{id}/setup` → `/check` (満点でない) → `/solve` → `/check` (満点) を API で順に呼ぶ
+
+## トラブルシューティングの課題を書くとき
+
+- 壊すのは `nodeSetup`、元に戻すのは `cleanup`。`cleanup` はほかのどの問題を出すときにも動くので、壊れていなくても何も起きず、
+  必ず終了コード 0 で終わるようにする (`|| true`)。受験者が別の直し方をしていても、壊した状態だけを戻す (例: 書き間違えた文字列を元に戻す `sed`)
+- 症状がすぐ出ないもの (NotReady は 40 秒ほど、DiskPressure が戻るのは 5 分ほど) は、問題文に待ち時間を書く
+- 採点は「直ったこと」(Ready、Pod が動く、名前が引ける) と「原因を取り除いたこと」(サービスが enabled、ファイルが無い、ルールが無い) の両方を見る
+- ノードで動かすスクリプトは `go test ./internal/practice/` が bash の文法を確かめる
