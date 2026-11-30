@@ -105,8 +105,7 @@ const isEditing = () => document.activeElement && document.activeElement.closest
 
 async function viewHome() {
   setNav("home");
-  const [host, clusters, cache] = await Promise.all([api("GET", "/api/host"), api("GET", "/api/clusters"),
-    api("GET", "/api/cache").catch(() => null)]); // キャッシュが無効なら出さない
+  const [host, clusters] = await Promise.all([api("GET", "/api/host"), api("GET", "/api/clusters")]);
   document.getElementById("host-name").textContent = `${host.hostname} · ${host.version}`;
   const memUsed = host.memory.totalMiB - host.memory.availableMiB;
   const diskUsed = host.disk.totalGiB - host.disk.freeGiB;
@@ -136,12 +135,6 @@ async function viewHome() {
         <div class="value">${host.allocated.running} / ${host.allocated.machines}</div>
         <div class="sub">実行中 / 全体</div>
       </div>
-      ${cache ? html`<div class="card stat">
-        <div class="label">イメージのキャッシュ</div>
-        <div class="value">${(cache.bytes / 2 ** 30).toFixed(1)}${cache.maxBytes ? ` / ${(cache.maxBytes / 2 ** 30).toFixed(0)}` : ""} GiB</div>
-        <div class="sub">レイヤー ${cache.blobs} 個 · 起動してからキャッシュで返した量 ${(cache.bytesFromCache / 2 ** 30).toFixed(1)} GiB${cache.lastPrune && cache.lastPrune.removed ? ` · 前回の整理で ${cache.lastPrune.removed} 個消去` : ""}</div>
-        ${cache.maxBytes ? html`<div class="meter"><span data-pct="${pct(cache.bytes, cache.maxBytes)}"></span></div>` : ""}
-      </div>` : ""}
     </div>
     <div class="card">
       <h1>クラスタ <a class="button" href="#/clusters/new">クラスタを作る</a></h1>
@@ -225,11 +218,8 @@ async function viewNewCluster() {
       <div class="row"><label for="f-name">名前</label>
         <div><input id="f-name" name="name" required pattern="[a-z0-9]([a-z0-9\\-]{0,18}[a-z0-9])?" placeholder="demo" maxlength="20">
         <div class="hint">英小文字・数字・ハイフン、20 文字まで。ノードは「名前-cp-1」「名前-worker-1」…になる</div></div></div>
-      <div class="row"><label for="f-profile">用途</label>
-        <div><select id="f-profile" name="profile">
-          <option value="">普通のクラスタ</option>
-          <option value="cnd-handson">CloudNative Days のハンズオン (cnd-handson)</option>
-          <option value="cnd-handson-ambient">ハンズオンの Istio ambient の章 (cnd-handson-ambient)</option></select>
+      <div class="row"><label for="f-handson">ハンズオン</label>
+        <div><label class="inline"><input type="checkbox" id="f-handson" name="handson"> CloudNative Days のハンズオン用にする</label>
         <div class="hint" id="f-profile-note"></div></div></div>
       <div class="row"><label for="f-distro">ディストリ</label>
         <div class="inline"><select id="f-distro" name="distro">${distros.map((d) => html`<option value="${d.name}" ${d.name === def.name ? raw("selected") : ""}>${d.name}</option>`)}</select>
@@ -264,33 +254,22 @@ async function viewNewCluster() {
 
   const sync = () => {
     // ハンズオン用は kind と同じ kubeadm、ハンズオンの設定の Cilium + Hubble に決まっている
-    const handson = form.profile.value === "cnd-handson";
-    const ambient = form.profile.value === "cnd-handson-ambient"; // Istio ambient の章: kubeadm + flannel (Cilium 無し)
+    const handson = form.handson.checked;
     if (handson) {
       form.distro.value = "kubeadm";
       form.cni.value = "cilium";
       form.hubble.checked = true;
     }
-    if (ambient) {
-      form.distro.value = "kubeadm";
-      form.cni.value = "flannel";
-      if (profileChanged) { form.workers.value = 1; if (!form.name.value) form.name.value = "istio-ambient"; }
-    }
-    profileChanged = false;
-    form.distro.disabled = handson || ambient;
-    form.cni.disabled = handson || ambient;
+    form.distro.disabled = handson;
+    form.cni.disabled = handson;
     document.getElementById("f-profile-note").innerHTML = handson
       ? html`<a href="https://github.com/cloudnativedaysjp/cnd-handson" target="_blank" rel="noopener">cnd-handson</a> の
         chapter_cluster-create の環境 (Kubernetes v1.36、Cilium、Envoy Gateway、Gateway handson-gateway) を作り、
         ホストの 80・8080・8443・18080・18443 番をクラスタにつなぎます (ハンズオン用のクラスタは同時に 1 つまで)。
-        Prometheus や KubeVirt まで進めるなら、ワーカーは large がおすすめです。`
-      : ambient
-        ? html`chapter_istio-ambient-mode の 2 つ目のクラスタ (kind の既定と同じく Cilium 無し、kube-proxy あり) を、Kubernetes v1.36・flannel で作ります。
-          StorageClass standard と、ホストの 28080 番 → Kiali (NodePort 32766) も用意します。
-          ハンズオン用のクラスタのターミナルを開き直すと、kind-istio-ambient のコンテキストで使えます。`
-        : "";
+        Prometheus や KubeVirt まで進めるなら、ワーカーは large がおすすめです。Istio ambient の章のクラスタは、作ったあとにハンズオンの画面から作れます。`
+      : "";
     const d = distros.find((x) => x.name === form.distro.value);
-    form.version.placeholder = handson || ambient ? "v1.36" : d.defaultVersion;
+    form.version.placeholder = handson ? "v1.36" : d.defaultVersion;
     const talos = d.name === "talos";
     const cilium = form.cni.value === "cilium";
     form.hubble.disabled = !cilium || handson;
@@ -304,8 +283,7 @@ async function viewNewCluster() {
   };
   form.distro.addEventListener("change", sync);
   form.cni.addEventListener("change", sync);
-  let profileChanged = false;
-  form.profile.addEventListener("change", () => { profileChanged = true; sync(); });
+  form.handson.addEventListener("change", sync);
   sync();
 
   form.addEventListener("submit", async (e) => {
@@ -326,7 +304,7 @@ async function viewNewCluster() {
       runtime: { default: form.runtimeDefault.value, install },
     };
     if (form.version.value.trim()) body.version = form.version.value.trim();
-    if (form.profile.value) body.profile = form.profile.value;
+    if (form.handson.checked) body.profile = "cnd-handson";
     try {
       const c = await api("POST", "/api/clusters", body);
       toast(`クラスタ ${c.name} を作りました。構築は数分かかります`);
@@ -1055,9 +1033,88 @@ function decorateDoc(el, paste) {
   });
 }
 
+// viewHandsonHome は上のメニューの「ハンズオン」。ハンズオン用のクラスタと進み具合、章の一覧を出す。
+// クラスタがまだ無ければ、その場で作れるようにする (ポートの転送があるので、ハンズオン用のクラスタは 1 つまで)。
+async function viewHandsonHome() {
+  setNav("handson");
+  const [clusters, chapters] = await Promise.all([api("GET", "/api/clusters"), api("GET", "/api/handson/chapters")]);
+  const c = clusters.find((x) => x.profile === "cnd-handson");
+  const ambient = clusters.find((x) => x.profile === "cnd-handson-ambient");
+  const intro = html`<p><a href="https://github.com/cloudnativedaysjp/cnd-handson" target="_blank" rel="noopener">cloudnativedaysjp/cnd-handson</a>
+    (CloudNative Days Winter 2026 実行委員会『一日で学ぶクラウドネイティブ技術実践ハンズオン』) を、niwakube のクラスタで進めます。
+    資料が kind で用意する環境 (Kubernetes v1.36、Cilium、Envoy Gateway) は niwakube が作るので、chapter_cluster-create の「アプリケーションのデプロイ」から始められます。
+    章ごとの読み替えは <a href="https://github.com/sat0ken/niwakube/blob/main/docs/cnd-handson.md" target="_blank" rel="noopener">docs/cnd-handson.md</a> にあります。</p>`;
+  if (!c) {
+    current.live = false; // 作成のフォームは自動更新で書き換えない (選んだサイズが戻らないように)
+    app.innerHTML = html`
+      <h1>CloudNative Days のハンズオン</h1>
+      <div class="card">${intro}</div>
+      <form class="card" id="ho-create" autocomplete="off">
+        <h2>ハンズオン用のクラスタを作る</h2>
+        <div class="row"><label for="ho-name">名前</label>
+          <div><input id="ho-name" name="name" required pattern="[a-z0-9]([a-z0-9\\-]{0,18}[a-z0-9])?" value="cnd" maxlength="20"></div></div>
+        <div class="row"><label>ワーカー 1 台</label>${presetPicker("worker", "large")}</div>
+        <div class="row"><span></span><div class="hint">kubeadm (v1.36)、CP 1 台 + ワーカー 2 台、Cilium + Hubble、Envoy Gateway で作り、ホストの 80・8080・8443・18080・18443 番をクラスタにつなぎます。
+          Prometheus・Loki・KubeVirt の章まで進めるなら、ワーカーは large がおすすめです。</div></div>
+        <div class="row"><span></span><div class="actions"><button class="primary" type="submit" id="ho-submit">作成する</button></div></div>
+      </form>`;
+    const form = document.getElementById("ho-create");
+    let size = "large";
+    form.querySelectorAll(".presets").forEach((p) => p.addEventListener("click", (e) => {
+      const b = e.target.closest(".preset");
+      if (!b) return;
+      size = b.dataset.size;
+      p.querySelectorAll(".preset").forEach((x) => x.classList.toggle("selected", x === b));
+    }));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("ho-submit");
+      btn.disabled = true;
+      btn.textContent = "作成中…";
+      const s = SIZES[size];
+      try {
+        const created = await api("POST", "/api/clusters", { name: form.name.value.trim(), profile: "cnd-handson",
+          worker: { cpus: s.cpus, memoryMiB: s.memoryMiB, diskGiB: s.diskGiB } });
+        toast(`クラスタ ${created.name} を作りました。準備ができるまで数分かかります`);
+        render();
+      } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "作成する"; }
+    });
+    return;
+  }
+  const enc = encodeURIComponent(c.name);
+  const progress = await api("GET", `/api/clusters/${enc}/handson/progress`).catch(() => null);
+  const done = progress ? progress.done : {};
+  const n = Object.keys(done).length;
+  const ready = c.status.phase === "ready";
+  app.innerHTML = html`
+    <h1>CloudNative Days のハンズオン</h1>
+    <div class="card">
+      ${intro}
+      <div class="actions spaced-top">
+        <a class="button primary" href="#/clusters/${enc}/handson">資料とターミナルを並べて開く</a>
+        <a class="button" href="#/clusters/${enc}">クラスタ ${c.name} の画面 (PC の hosts の設定など)</a>
+        ${ambient ? html`<a class="button" href="#/clusters/${encodeURIComponent(ambient.name)}">Istio ambient の章のクラスタ (${ambient.name})</a>` : ""}
+      </div>
+      <p class="spaced-top">クラスタ <b>${c.name}</b> ${phaseBadge(c.status.phase)}
+        <span class="hint">${c.status.readyNodes} / ${c.status.nodes} ノード Ready${ready ? "" : " · 準備ができるまで数分かかります"}</span></p>
+      ${progress ? html`<p>進み具合: <b>${n} / ${progress.total}</b> 章</p><div class="meter"><span data-pct="${pct(n, progress.total)}"></span></div>` : ""}
+    </div>
+    <div class="card">
+      <h2>章</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>#</th><th>章</th><th>読み替え</th><th>終えた日</th></tr></thead>
+        <tbody>${chapters.map((ch, i) => html`<tr>
+          <td>${i}</td>
+          <td><a href="#/clusters/${enc}/handson/${encodeURIComponent(ch.id)}">${done[ch.id] ? "✓ " : ""}${ch.title}</a></td>
+          <td>${ch.notes && ch.notes.length ? html`<span class="tag">${ch.notes.length} 件</span>` : html`<span class="hint">そのまま</span>`}</td>
+          <td>${done[ch.id] ? new Date(done[ch.id]).toLocaleDateString() : ""}</td></tr>`)}</tbody>
+      </table></div>
+    </div>`;
+}
+
 // viewHandson は、左にハンズオンの資料 (GitHub の README)、右にクラスタのターミナルを並べる。
 async function viewHandson(name, chapterId, file) {
-  setNav("");
+  setNav("handson");
   const enc = encodeURIComponent(name);
   const [chapters, progress] = await Promise.all([
     api("GET", "/api/handson/chapters"),
@@ -1203,6 +1260,7 @@ function route() {
   if (parts[0] === "clusters" && parts[1]) return { view: () => viewCluster(parts[1]), live: true, serial: true };
   if (parts[0] === "practice" && parts[1]) return { view: () => viewProblem(parts[1]), live: false };
   if (parts[0] === "practice") return { view: viewPractice, live: false };
+  if (parts[0] === "handson") return { view: viewHandsonHome, live: true };
   if (parts[0] === "vms" && parts[1]) return { view: () => viewVM(parts[1]), live: true, serial: true };
   if (parts[0] === "vms") return { view: viewVMs, live: true };
   return { view: viewHome, live: true };

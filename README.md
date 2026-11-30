@@ -394,7 +394,8 @@ Web UI の「練習」で、本物のクラスタを使って CKA / CKAD の練�
 ### CloudNative Days のハンズオン
 
 [cloudnativedaysjp/cnd-handson](https://github.com/cloudnativedaysjp/cnd-handson) (『一日で学ぶクラウドネイティブ技術実践ハンズオン』) を、
-niwakube のクラスタで進められる。Web UI の「クラスタを作る」で用途に「CloudNative Days のハンズオン」を選ぶ (API は `"profile":"cnd-handson"`)。
+niwakube のクラスタで進められる。Web UI の上のメニューの「ハンズオン」から、クラスタを作り、資料とターミナルを並べた画面を開き、進み具合を見られる
+(「クラスタを作る」で「CloudNative Days のハンズオン用にする」にチェックを入れてもよい。API は `"profile":"cnd-handson"`)。
 
 - chapter_cluster-create で kind に入れるものを、クラスタの作成と一緒に入れる: kubeadm の Kubernetes v1.36 (CP 1 台 + ワーカー 2 台)、
   Gateway API の CRD、ハンズオンと同じ設定の Cilium 1.20、Envoy Gateway と Gateway `handson-gateway`
