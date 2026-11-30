@@ -135,24 +135,31 @@ func TestTerminal(t *testing.T) {
 		t.Errorf("unknown cluster: %d", resp.StatusCode)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// CI は混んでいてシェルの起動 (bashrc の補完の読み込みなど) が遅いことがあるので、長めに待つ
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/clusters/demo/terminal", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.CloseNow()
+	var out strings.Builder
+	readUntil := func(want string) {
+		t.Helper()
+		for !strings.Contains(out.String(), want) {
+			_, data, err := c.Read(ctx)
+			if err != nil {
+				t.Fatalf("read: %v (waiting for %q, output: %q)", err, want, out.String())
+			}
+			out.Write(data)
+		}
+	}
+	// bashrc の最後のあいさつが出てから打つ (起動の途中で打つと、入力が bashrc のコマンドに取られることがある)
+	readUntil("niwakube: クラスタ demo のターミナル")
 	if err := c.Write(ctx, websocket.MessageBinary, []byte("grep current-context \"$KUBECONFIG\"; exit\n")); err != nil {
 		t.Fatal(err)
 	}
-	var out strings.Builder
-	for !strings.Contains(out.String(), "current-context: demo") {
-		_, data, err := c.Read(ctx)
-		if err != nil {
-			t.Fatalf("read: %v (output: %q)", err, out.String())
-		}
-		out.Write(data)
-	}
+	readUntil("current-context: demo")
 
 	// ターミナルを有効にしていなければ 501
 	ts2 := newTestServer(t)
