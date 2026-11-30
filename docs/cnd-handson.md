@@ -7,7 +7,7 @@ niwakube が代わりに済ませ、残りの違いをこのページで読み�
 
 ## クラスタを作る
 
-Web UI の上のメニューの「ハンズオン」で「作成する」を押すか、「クラスタを作る」で用途に「CloudNative Days のハンズオン (cnd-handson)」を選びます。API なら:
+Web UI の上のメニューの「ハンズオン」で「作成する」を押すか、「クラスタを作る」で「CloudNative Days のハンズオン用にする」にチェックを入れます。API なら:
 
 ```bash
 curl -s -X POST localhost:8080/api/clusters -d '{"name":"cnd","profile":"cnd-handson"}'

@@ -218,11 +218,8 @@ async function viewNewCluster() {
       <div class="row"><label for="f-name">名前</label>
         <div><input id="f-name" name="name" required pattern="[a-z0-9]([a-z0-9\\-]{0,18}[a-z0-9])?" placeholder="demo" maxlength="20">
         <div class="hint">英小文字・数字・ハイフン、20 文字まで。ノードは「名前-cp-1」「名前-worker-1」…になる</div></div></div>
-      <div class="row"><label for="f-profile">用途</label>
-        <div><select id="f-profile" name="profile">
-          <option value="">普通のクラスタ</option>
-          <option value="cnd-handson">CloudNative Days のハンズオン (cnd-handson)</option>
-          <option value="cnd-handson-ambient">ハンズオンの Istio ambient の章 (cnd-handson-ambient)</option></select>
+      <div class="row"><label for="f-handson">ハンズオン</label>
+        <div><label class="inline"><input type="checkbox" id="f-handson" name="handson"> CloudNative Days のハンズオン用にする</label>
         <div class="hint" id="f-profile-note"></div></div></div>
       <div class="row"><label for="f-distro">ディストリ</label>
         <div class="inline"><select id="f-distro" name="distro">${distros.map((d) => html`<option value="${d.name}" ${d.name === def.name ? raw("selected") : ""}>${d.name}</option>`)}</select>
@@ -257,33 +254,22 @@ async function viewNewCluster() {
 
   const sync = () => {
     // ハンズオン用は kind と同じ kubeadm、ハンズオンの設定の Cilium + Hubble に決まっている
-    const handson = form.profile.value === "cnd-handson";
-    const ambient = form.profile.value === "cnd-handson-ambient"; // Istio ambient の章: kubeadm + flannel (Cilium 無し)
+    const handson = form.handson.checked;
     if (handson) {
       form.distro.value = "kubeadm";
       form.cni.value = "cilium";
       form.hubble.checked = true;
     }
-    if (ambient) {
-      form.distro.value = "kubeadm";
-      form.cni.value = "flannel";
-      if (profileChanged) { form.workers.value = 1; if (!form.name.value) form.name.value = "istio-ambient"; }
-    }
-    profileChanged = false;
-    form.distro.disabled = handson || ambient;
-    form.cni.disabled = handson || ambient;
+    form.distro.disabled = handson;
+    form.cni.disabled = handson;
     document.getElementById("f-profile-note").innerHTML = handson
       ? html`<a href="https://github.com/cloudnativedaysjp/cnd-handson" target="_blank" rel="noopener">cnd-handson</a> の
         chapter_cluster-create の環境 (Kubernetes v1.36、Cilium、Envoy Gateway、Gateway handson-gateway) を作り、
         ホストの 80・8080・8443・18080・18443 番をクラスタにつなぎます (ハンズオン用のクラスタは同時に 1 つまで)。
-        Prometheus や KubeVirt まで進めるなら、ワーカーは large がおすすめです。`
-      : ambient
-        ? html`chapter_istio-ambient-mode の 2 つ目のクラスタ (kind の既定と同じく Cilium 無し、kube-proxy あり) を、Kubernetes v1.36・flannel で作ります。
-          StorageClass standard と、ホストの 28080 番 → Kiali (NodePort 32766) も用意します。
-          ハンズオン用のクラスタのターミナルを開き直すと、kind-istio-ambient のコンテキストで使えます。`
-        : "";
+        Prometheus や KubeVirt まで進めるなら、ワーカーは large がおすすめです。Istio ambient の章のクラスタは、作ったあとにハンズオンの画面から作れます。`
+      : "";
     const d = distros.find((x) => x.name === form.distro.value);
-    form.version.placeholder = handson || ambient ? "v1.36" : d.defaultVersion;
+    form.version.placeholder = handson ? "v1.36" : d.defaultVersion;
     const talos = d.name === "talos";
     const cilium = form.cni.value === "cilium";
     form.hubble.disabled = !cilium || handson;
@@ -297,8 +283,7 @@ async function viewNewCluster() {
   };
   form.distro.addEventListener("change", sync);
   form.cni.addEventListener("change", sync);
-  let profileChanged = false;
-  form.profile.addEventListener("change", () => { profileChanged = true; sync(); });
+  form.handson.addEventListener("change", sync);
   sync();
 
   form.addEventListener("submit", async (e) => {
@@ -319,7 +304,7 @@ async function viewNewCluster() {
       runtime: { default: form.runtimeDefault.value, install },
     };
     if (form.version.value.trim()) body.version = form.version.value.trim();
-    if (form.profile.value) body.profile = form.profile.value;
+    if (form.handson.checked) body.profile = "cnd-handson";
     try {
       const c = await api("POST", "/api/clusters", body);
       toast(`クラスタ ${c.name} を作りました。構築は数分かかります`);
