@@ -1055,9 +1055,88 @@ function decorateDoc(el, paste) {
   });
 }
 
+// viewHandsonHome は上のメニューの「ハンズオン」。ハンズオン用のクラスタと進み具合、章の一覧を出す。
+// クラスタがまだ無ければ、その場で作れるようにする (ポートの転送があるので、ハンズオン用のクラスタは 1 つまで)。
+async function viewHandsonHome() {
+  setNav("handson");
+  const [clusters, chapters] = await Promise.all([api("GET", "/api/clusters"), api("GET", "/api/handson/chapters")]);
+  const c = clusters.find((x) => x.profile === "cnd-handson");
+  const ambient = clusters.find((x) => x.profile === "cnd-handson-ambient");
+  const intro = html`<p><a href="https://github.com/cloudnativedaysjp/cnd-handson" target="_blank" rel="noopener">cloudnativedaysjp/cnd-handson</a>
+    (CloudNative Days Winter 2026 実行委員会『一日で学ぶクラウドネイティブ技術実践ハンズオン』) を、niwakube のクラスタで進めます。
+    資料が kind で用意する環境 (Kubernetes v1.36、Cilium、Envoy Gateway) は niwakube が作るので、chapter_cluster-create の「アプリケーションのデプロイ」から始められます。
+    章ごとの読み替えは <a href="https://github.com/sat0ken/niwakube/blob/main/docs/cnd-handson.md" target="_blank" rel="noopener">docs/cnd-handson.md</a> にあります。</p>`;
+  if (!c) {
+    current.live = false; // 作成のフォームは自動更新で書き換えない (選んだサイズが戻らないように)
+    app.innerHTML = html`
+      <h1>CloudNative Days のハンズオン</h1>
+      <div class="card">${intro}</div>
+      <form class="card" id="ho-create" autocomplete="off">
+        <h2>ハンズオン用のクラスタを作る</h2>
+        <div class="row"><label for="ho-name">名前</label>
+          <div><input id="ho-name" name="name" required pattern="[a-z0-9]([a-z0-9\\-]{0,18}[a-z0-9])?" value="cnd" maxlength="20"></div></div>
+        <div class="row"><label>ワーカー 1 台</label>${presetPicker("worker", "large")}</div>
+        <div class="row"><span></span><div class="hint">kubeadm (v1.36)、CP 1 台 + ワーカー 2 台、Cilium + Hubble、Envoy Gateway で作り、ホストの 80・8080・8443・18080・18443 番をクラスタにつなぎます。
+          Prometheus・Loki・KubeVirt の章まで進めるなら、ワーカーは large がおすすめです。</div></div>
+        <div class="row"><span></span><div class="actions"><button class="primary" type="submit" id="ho-submit">作成する</button></div></div>
+      </form>`;
+    const form = document.getElementById("ho-create");
+    let size = "large";
+    form.querySelectorAll(".presets").forEach((p) => p.addEventListener("click", (e) => {
+      const b = e.target.closest(".preset");
+      if (!b) return;
+      size = b.dataset.size;
+      p.querySelectorAll(".preset").forEach((x) => x.classList.toggle("selected", x === b));
+    }));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("ho-submit");
+      btn.disabled = true;
+      btn.textContent = "作成中…";
+      const s = SIZES[size];
+      try {
+        const created = await api("POST", "/api/clusters", { name: form.name.value.trim(), profile: "cnd-handson",
+          worker: { cpus: s.cpus, memoryMiB: s.memoryMiB, diskGiB: s.diskGiB } });
+        toast(`クラスタ ${created.name} を作りました。準備ができるまで数分かかります`);
+        render();
+      } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "作成する"; }
+    });
+    return;
+  }
+  const enc = encodeURIComponent(c.name);
+  const progress = await api("GET", `/api/clusters/${enc}/handson/progress`).catch(() => null);
+  const done = progress ? progress.done : {};
+  const n = Object.keys(done).length;
+  const ready = c.status.phase === "ready";
+  app.innerHTML = html`
+    <h1>CloudNative Days のハンズオン</h1>
+    <div class="card">
+      ${intro}
+      <div class="actions spaced-top">
+        <a class="button primary" href="#/clusters/${enc}/handson">資料とターミナルを並べて開く</a>
+        <a class="button" href="#/clusters/${enc}">クラスタ ${c.name} の画面 (PC の hosts の設定など)</a>
+        ${ambient ? html`<a class="button" href="#/clusters/${encodeURIComponent(ambient.name)}">Istio ambient の章のクラスタ (${ambient.name})</a>` : ""}
+      </div>
+      <p class="spaced-top">クラスタ <b>${c.name}</b> ${phaseBadge(c.status.phase)}
+        <span class="hint">${c.status.readyNodes} / ${c.status.nodes} ノード Ready${ready ? "" : " · 準備ができるまで数分かかります"}</span></p>
+      ${progress ? html`<p>進み具合: <b>${n} / ${progress.total}</b> 章</p><div class="meter"><span data-pct="${pct(n, progress.total)}"></span></div>` : ""}
+    </div>
+    <div class="card">
+      <h2>章</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>#</th><th>章</th><th>読み替え</th><th>終えた日</th></tr></thead>
+        <tbody>${chapters.map((ch, i) => html`<tr>
+          <td>${i}</td>
+          <td><a href="#/clusters/${enc}/handson/${encodeURIComponent(ch.id)}">${done[ch.id] ? "✓ " : ""}${ch.title}</a></td>
+          <td>${ch.notes && ch.notes.length ? html`<span class="tag">${ch.notes.length} 件</span>` : html`<span class="hint">そのまま</span>`}</td>
+          <td>${done[ch.id] ? new Date(done[ch.id]).toLocaleDateString() : ""}</td></tr>`)}</tbody>
+      </table></div>
+    </div>`;
+}
+
 // viewHandson は、左にハンズオンの資料 (GitHub の README)、右にクラスタのターミナルを並べる。
 async function viewHandson(name, chapterId, file) {
-  setNav("");
+  setNav("handson");
   const enc = encodeURIComponent(name);
   const [chapters, progress] = await Promise.all([
     api("GET", "/api/handson/chapters"),
@@ -1203,6 +1282,7 @@ function route() {
   if (parts[0] === "clusters" && parts[1]) return { view: () => viewCluster(parts[1]), live: true, serial: true };
   if (parts[0] === "practice" && parts[1]) return { view: () => viewProblem(parts[1]), live: false };
   if (parts[0] === "practice") return { view: viewPractice, live: false };
+  if (parts[0] === "handson") return { view: viewHandsonHome, live: true };
   if (parts[0] === "vms" && parts[1]) return { view: () => viewVM(parts[1]), live: true, serial: true };
   if (parts[0] === "vms") return { view: viewVMs, live: true };
   return { view: viewHome, live: true };
