@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/images/niwakube.png" alt="niwakube" width="200"></p>
+
 # niwakube
 
 [![CI](https://github.com/sat0ken/niwakube/actions/workflows/ci.yml/badge.svg)](https://github.com/sat0ken/niwakube/actions/workflows/ci.yml)
