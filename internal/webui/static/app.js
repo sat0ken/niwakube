@@ -1315,6 +1315,7 @@ async function showLogin() {
   const next = location.pathname + location.hash;
   app.innerHTML = html`
     <div class="card login">
+      <img class="login-icon" src="/ui/icon.png" alt="">
       <h1>niwakube にログイン</h1>
       ${providers.length
         ? html`<p class="hint">許可されたアカウントでログインしてください。</p>

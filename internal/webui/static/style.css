@@ -57,8 +57,7 @@ a { color: var(--accent); }
   z-index: 10;
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
-.logo { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); position: relative; }
-.logo::after { content: ""; position: absolute; left: 7px; top: 4px; width: 8px; height: 14px; border-radius: 50% 50% 50% 50% / 60% 60% 40% 40%; background: var(--surface); }
+.logo { width: 28px; height: 28px; border-radius: 7px; display: block; }
 nav { display: flex; gap: 4px; flex-wrap: wrap; }
 nav a { padding: 6px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; }
 nav a.active, nav a:hover { background: var(--code-bg); color: var(--text); }
@@ -67,6 +66,7 @@ nav a.active, nav a:hover { background: var(--code-bg); color: var(--text); }
 .user[hidden] { display: none; }
 .user button { font-size: 12px; padding: 2px 10px; }
 .login { max-width: 420px; margin: 80px auto; text-align: center; }
+.login-icon { width: 120px; height: 120px; border-radius: 24px; margin: 0 auto 12px; display: block; }
 .login h1 { justify-content: center; }
 .login-buttons { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
 
