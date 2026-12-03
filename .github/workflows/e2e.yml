@@ -42,14 +42,14 @@ jobs:
   cluster:
     name: Cluster (${{ matrix.profile || matrix.distro }}, ${{ matrix.cni }}, ${{ matrix.runtime }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 150
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
           # ワーカーのサイズ・台数の変更とスナップショット (時間がかかる) は、このジョブだけで試す
           - { distro: k3s, cni: cilium, runtime: runc, runtimes: "crun youki", lifecycle: "1" }
-          - { distro: kubeadm, cni: cilium, runtime: crun, runtimes: "crun youki", practice: "^cks-(immutable|pod|audit|gvisor|secret)" }
+          - { distro: kubeadm, cni: cilium, runtime: crun, runtimes: "crun youki" }
           - { distro: k3s, cni: flannel, runtime: runc, runtimes: "" }
           - { distro: talos, cni: cilium, runtime: runc, runtimes: "" }
           # CloudNative Days のハンズオン用のクラスタ (kubeadm v1.36、Envoy Gateway、Cilium Ingress、ポートの転送)
@@ -64,7 +64,7 @@ jobs:
       - name: Host setup
         run: ./scripts/ci-host-setup.sh
       - name: niwakubed E2E (cluster)
-        run: make e2e-cluster PROFILE="${{ matrix.profile }}" DISTRO=${{ matrix.distro }} CNI=${{ matrix.cni }} RUNTIME=${{ matrix.runtime }} RUNTIMES="${{ matrix.runtimes }}" LIFECYCLE="${{ matrix.lifecycle }}" PRACTICE="${{ matrix.practice }}"
+        run: make e2e-cluster PROFILE="${{ matrix.profile }}" DISTRO=${{ matrix.distro }} CNI=${{ matrix.cni }} RUNTIME=${{ matrix.runtime }} RUNTIMES="${{ matrix.runtimes }}" LIFECYCLE="${{ matrix.lifecycle }}"
       - name: Collect logs
         if: failure()
         run: ./scripts/ci-collect-logs.sh

@@ -650,45 +650,6 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$API/clusters/$NAME/sna
 
 fi # LIFECYCLE
 
-# --- (一時的) 練習問題: PRACTICE で始まる id の問題を、出題 → 満点でない → 模範解答 → 満点 と確かめる ---
-if [[ -n ${PRACTICE:-} ]]; then
-  log "練習問題 ($PRACTICE*): 出題直後は満点でなく、模範解答で満点になること"
-  practice() { curl -s -o "$LOG_DIR/practice.json" -w '%{http_code}' -X POST "$API/practice/problems/$1/$2" -d "{\"cluster\":\"$NAME\"}"; }
-  mapfile -t problem_ids < <(curl -fs "$API/practice/problems?cluster=$NAME" | jq -r --arg p "$PRACTICE" '.[] | select(.available and (.id | test($p))) | .id')
-  (( ${#problem_ids[@]} > 0 )) || die "練習問題がありません"
-  for id in "${problem_ids[@]}"; do
-    start=$SECONDS
-    code=$(practice "$id" setup)
-    [[ $code == 204 ]] || die "$id: 出題できません: $code $(cat "$LOG_DIR/practice.json")"
-    sleep 50 # NotReady になるまで待つ
-    code=$(practice "$id" check)
-    [[ $code == 200 ]] || die "$id: 採点できません: $code $(cat "$LOG_DIR/practice.json")"
-    [[ $(jq -r '.passed < .total' "$LOG_DIR/practice.json") == true ]] || die "$id: 出題直後なのに満点です"
-    echo "    $id: 出題直後 $(jq -r '"\(.passed)/\(.total)"' "$LOG_DIR/practice.json") ($((SECONDS - start))s)"
-    code=$(practice "$id" solve)
-    [[ $code == 204 ]] || die "$id: 模範解答を当てられません: $code $(cat "$LOG_DIR/practice.json")"
-    start=$SECONDS
-    while :; do
-      code=$(practice "$id" check)
-      [[ $code == 200 && $(jq -r '.passed == .total' "$LOG_DIR/practice.json") == true ]] && break
-      if (( SECONDS - start > 480 )); then
-        jq . "$LOG_DIR/practice.json" || true
-        k get nodes -o wide || true
-        die "$id: 模範解答を当てても 480s のうちに満点になりません"
-      fi
-      sleep 10
-    done
-    echo "    $id: 満点 ($((SECONDS - start))s)"
-    start=$SECONDS
-    code=$(practice "$id" setup)
-    [[ $code == 204 ]] || die "$id: 出題し直せません: $code $(cat "$LOG_DIR/practice.json")"
-    sleep 20
-    code=$(practice "$id" check)
-    [[ $code == 200 && $(jq -r '.passed < .total' "$LOG_DIR/practice.json") == true ]] || die "$id: 出題し直しても満点のままです: $(cat "$LOG_DIR/practice.json")"
-    echo "    $id: 出題し直し $(jq -r '"\(.passed)/\(.total)"' "$LOG_DIR/practice.json") ($((SECONDS - start))s)"
-  done
-fi
-
 log "クラスタを削除"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$API/clusters/$NAME")
 [[ $code == 204 ]] || die "削除に失敗しました: HTTP $code"
