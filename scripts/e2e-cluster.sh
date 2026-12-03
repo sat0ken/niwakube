@@ -654,7 +654,7 @@ fi # LIFECYCLE
 if [[ -n ${PRACTICE:-} ]]; then
   log "練習問題 ($PRACTICE*): 出題直後は満点でなく、模範解答で満点になること"
   practice() { curl -s -o "$LOG_DIR/practice.json" -w '%{http_code}' -X POST "$API/practice/problems/$1/$2" -d "{\"cluster\":\"$NAME\"}"; }
-  mapfile -t problem_ids < <(curl -fs "$API/practice/problems?cluster=$NAME" | jq -r --arg p "$PRACTICE" '.[] | select(.available and (.id | startswith($p))) | .id')
+  mapfile -t problem_ids < <(curl -fs "$API/practice/problems?cluster=$NAME" | jq -r --arg p "$PRACTICE" '.[] | select(.available and (.id | test($p))) | .id')
   (( ${#problem_ids[@]} > 0 )) || die "練習問題がありません"
   for id in "${problem_ids[@]}"; do
     start=$SECONDS

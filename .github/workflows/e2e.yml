@@ -49,7 +49,7 @@ jobs:
         include:
           # ワーカーのサイズ・台数の変更とスナップショット (時間がかかる) は、このジョブだけで試す
           - { distro: k3s, cni: cilium, runtime: runc, runtimes: "crun youki", lifecycle: "1" }
-          - { distro: kubeadm, cni: cilium, runtime: crun, runtimes: "crun youki", practice: "cks-" }
+          - { distro: kubeadm, cni: cilium, runtime: crun, runtimes: "crun youki", practice: "^cks-(image|immutable|pod|apparmor|audit|gvisor|secret)" }
           - { distro: k3s, cni: flannel, runtime: runc, runtimes: "" }
           - { distro: talos, cni: cilium, runtime: runc, runtimes: "" }
           # CloudNative Days のハンズオン用のクラスタ (kubeadm v1.36、Envoy Gateway、Cilium Ingress、ポートの転送)

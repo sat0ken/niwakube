@@ -56,7 +56,8 @@ checks:
       kc=/etc/kubernetes/admin.conf
       [ -f "$kc" ] || kc=/etc/rancher/k3s/k3s.yaml
       out=$(sudo kubectl --kubeconfig "$kc" -n secure-apps run denied --image=docker.io/library/nginx:1.29 --restart=Never --dry-run=server -o name 2>&1) && exit 1
-      echo "$out" | grep -qi forbidden
+      # ValidatingAdmissionPolicy の拒否は既定で Invalid (422)。reason: Forbidden にすると forbidden (403) になる
+      echo "$out" | grep -qiE 'denied request|forbidden'
   - description: dev-apps では docker.io のイメージも使える
     node: cp
     run: |
