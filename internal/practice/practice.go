@@ -1,4 +1,4 @@
-// Package practice は CKA / CKAD の練習問題とトラブルシューティングの課題を出し、クラスタの状態を見て採点する。
+// Package practice は CKA / CKAD / CKS の練習問題とトラブルシューティングの課題を出し、クラスタの状態を見て採点する。
 //
 // 問題は problems/*.yaml に 1 問 1 ファイルで書き、バイナリに埋め込む。本物の試験問題は使わず、
 // 公開されている出題範囲 (CNCF のカリキュラム) に沿ったオリジナルの問題にする。
@@ -40,9 +40,9 @@ var (
 	ErrUnsupported = errors.New("this problem cannot be used on this cluster")
 )
 
-// Exams は問題の種類。CKA / CKAD は試験の出題範囲に沿った問題、トラブルシューティングは niwakube が
+// Exams は問題の種類。CKA / CKAD / CKS は試験の出題範囲に沿った問題、トラブルシューティングは niwakube が
 // クラスタをわざと壊し、原因を探して直す課題 (VM のノードをまるごと持っている niwakube ならではの題材)。
-var Exams = []string{"CKA", "CKAD", ExamTroubleshooting}
+var Exams = []string{"CKA", "CKAD", "CKS", ExamTroubleshooting}
 
 // ExamTroubleshooting はトラブルシューティングの課題。
 const ExamTroubleshooting = "トラブルシューティング"
@@ -50,7 +50,7 @@ const ExamTroubleshooting = "トラブルシューティング"
 // Problem は 1 問。
 type Problem struct {
 	ID     string `json:"id"`
-	Exam   string `json:"exam"`   // CKA | CKAD | トラブルシューティング
+	Exam   string `json:"exam"`   // CKA | CKAD | CKS | トラブルシューティング
 	Domain string `json:"domain"` // 出題範囲の分野
 	Title  string `json:"title"`
 	Weight int    `json:"weight"` // 配点

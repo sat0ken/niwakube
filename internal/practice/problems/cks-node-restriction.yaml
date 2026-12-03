@@ -1,0 +1,125 @@
+id: cks-node-restriction
+exam: CKS
+domain: クラスタの堅牢化
+title: kubelet がほかのノードを書き換えられないようにする
+weight: 6
+requires: kubeadm
+nodeSetup:
+  # kube-apiserver のアドミッションプラグインから NodeRestriction を外す
+  - node: cp
+    run: |
+      set -e
+      K="sudo kubectl --kubeconfig /etc/kubernetes/admin.conf"
+      CRI="sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock"
+      M=/etc/kubernetes/manifests/kube-apiserver.yaml
+      if sudo grep -q -- '--enable-admission-plugins=NodeRestriction$' "$M"; then
+        old=$($CRI ps -q --name '^kube-apiserver$' | head -n 1)
+        sudo sed -i 's#--enable-admission-plugins=NodeRestriction$#--enable-admission-plugins=NamespaceLifecycle#' "$M"
+        for i in $(seq 1 120); do
+          new=$($CRI ps -q --name '^kube-apiserver$' | head -n 1)
+          [ -n "$new" ] && [ "$new" != "$old" ] && break
+          sleep 2
+        done
+      fi
+      ok=0
+      for i in $(seq 1 150); do
+        if $K get --raw /readyz >/dev/null 2>&1; then ok=$((ok + 1)); else ok=0; fi
+        [ "$ok" -ge 5 ] && break
+        sleep 2
+      done
+      [ "$ok" -ge 5 ]
+cleanup:
+  # 外した NodeRestriction を戻す (ほかの問題のため)。戻したら kube-apiserver が作り直されるのを待つ
+  - node: cp
+    run: |
+      M=/etc/kubernetes/manifests/kube-apiserver.yaml
+      if sudo grep -q -- '--enable-admission-plugins=NamespaceLifecycle$' "$M" 2>/dev/null; then
+        CRI="sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock"
+        old=$($CRI ps -q --name '^kube-apiserver$' | head -n 1)
+        sudo sed -i 's#--enable-admission-plugins=NamespaceLifecycle$#--enable-admission-plugins=NodeRestriction#' "$M"
+        for i in $(seq 1 120); do
+          new=$($CRI ps -q --name '^kube-apiserver$' | head -n 1)
+          [ -n "$new" ] && [ "$new" != "$old" ] && break
+          sleep 2
+        done
+        ok=0
+        for i in $(seq 1 150); do
+          if sudo kubectl --kubeconfig /etc/kubernetes/admin.conf get --raw /readyz >/dev/null 2>&1; then ok=$((ok + 1)); else ok=0; fi
+          [ "$ok" -ge 5 ] && break
+          sleep 2
+        done
+      fi
+      true
+task: |
+  ワーカーの kubelet の資格情報 (ワーカーの /etc/kubernetes/kubelet.conf) を使うと、ほかのノード (CP) のラベルを書き換えられてしまいます。
+  ノードが乗っ取られたときに、ほかのノードや、ほかのノードの Pod を書き換えられないようにしてください。
+
+  確かめ方 (ssh worker で入って):
+    sudo kubectl --kubeconfig /etc/kubernetes/kubelet.conf label node <CP のノード名> test=1 --dry-run=server
+
+  kube-apiserver の設定を直し、kube-apiserver が動き続けるようにしてください。
+checks:
+  - description: kube-apiserver で NodeRestriction が有効
+    node: cp
+    run: |
+      sudo grep -Eq -- '--enable-admission-plugins=([^ ]*,)?NodeRestriction(,|$)' /etc/kubernetes/manifests/kube-apiserver.yaml
+  - description: ワーカーの kubelet は CP のラベルを書き換えられない
+    node: worker
+    run: |
+      out=$(sudo kubectl --kubeconfig /etc/kubernetes/kubelet.conf label node '{{cp}}' niwakube-practice=1 --overwrite --dry-run=server 2>&1) && exit 1
+      echo "$out" | grep -qi forbidden
+  - description: ワーカーの kubelet は自分のノードは書き換えられる
+    node: worker
+    run: |
+      sudo kubectl --kubeconfig /etc/kubernetes/kubelet.conf label node '{{worker}}' niwakube-practice=1 --overwrite --dry-run=server >/dev/null
+  - description: kube-apiserver が Ready
+    apiVersion: v1
+    kind: Pod
+    namespace: kube-system
+    name: 'kube-apiserver-{{cp}}'
+    jsonpath: '{.status.conditions[?(@.type=="Ready")].status}'
+    equals: "True"
+hint: |
+  kubelet は Node 認可 (--authorization-mode の Node) で権限をもらいますが、どのノードを書き換えるかまでは絞られません。
+  それを絞るのはアドミッションプラグインです。CP の /etc/kubernetes/manifests/kube-apiserver.yaml の
+  --enable-admission-plugins を見ます (CIS Kubernetes Benchmark にも項目があります)。
+solution: |
+  ssh cp
+  sudo grep admission /etc/kubernetes/manifests/kube-apiserver.yaml
+    → --enable-admission-plugins=NamespaceLifecycle (NodeRestriction が無い)
+
+  sudo vi /etc/kubernetes/manifests/kube-apiserver.yaml
+    - --enable-admission-plugins=NamespaceLifecycle   →   - --enable-admission-plugins=NodeRestriction
+
+  (NamespaceLifecycle は既定で有効なので、書かなくても動きます。NamespaceLifecycle,NodeRestriction でもかまいません)
+
+  kube-apiserver が作り直されたら、ワーカーから確かめます。
+    ssh worker
+    sudo kubectl --kubeconfig /etc/kubernetes/kubelet.conf label node <CP> test=1 --dry-run=server
+      → nodes "<CP>" is forbidden: node "<worker>" is not allowed to modify node "<CP>"
+
+  NodeRestriction は、kubelet が自分のノードと自分のノードに載っている Pod だけを書き換えられるようにします。
+  node-restriction.kubernetes.io/ で始まるラベルを kubelet が自分で付けることも禁じます。
+answerRun:
+  - node: cp
+    run: |
+      set -e
+      K="sudo kubectl --kubeconfig /etc/kubernetes/admin.conf"
+      CRI="sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock"
+      M=/etc/kubernetes/manifests/kube-apiserver.yaml
+      if sudo grep -q -- '--enable-admission-plugins=NamespaceLifecycle$' "$M"; then
+        old=$($CRI ps -q --name '^kube-apiserver$' | head -n 1)
+        sudo sed -i 's#--enable-admission-plugins=NamespaceLifecycle$#--enable-admission-plugins=NodeRestriction#' "$M"
+        for i in $(seq 1 120); do
+          new=$($CRI ps -q --name '^kube-apiserver$' | head -n 1)
+          [ -n "$new" ] && [ "$new" != "$old" ] && break
+          sleep 2
+        done
+      fi
+      ok=0
+      for i in $(seq 1 150); do
+        if $K get --raw /readyz >/dev/null 2>&1; then ok=$((ok + 1)); else ok=0; fi
+        [ "$ok" -ge 5 ] && break
+        sleep 2
+      done
+      [ "$ok" -ge 5 ]

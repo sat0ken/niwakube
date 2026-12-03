@@ -1,0 +1,134 @@
+id: cks-pod-security
+exam: CKS
+domain: マイクロサービスの脆弱性の最小化
+title: Pod Security Admission の restricted を守らせる
+weight: 7
+namespaces: [payments]
+setup: |
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: payments
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: api
+    namespace: payments
+  spec:
+    replicas: 2
+    selector:
+      matchLabels:
+        app: api
+    template:
+      metadata:
+        labels:
+          app: api
+      spec:
+        containers:
+          - name: api
+            image: registry.k8s.io/e2e-test-images/agnhost:2.39
+            args: ["netexec", "--http-port=8080"]
+            securityContext:
+              privileged: true
+task: |
+  Namespace payments の Deployment api は特権コンテナ (privileged: true) で動いています。
+
+  1. Namespace payments に Pod Security Admission のラベルを付け、restricted のプロファイルを強制 (enforce) してください
+  2. Deployment api を restricted に合うように直し、新しい Pod 2 つが動くようにしてください
+     (コンテナのイメージと引数は変えないこと。agnhost は root 以外のユーザー (例: UID 65534) でも動きます)
+checks:
+  - description: payments に restricted を強制している
+    apiVersion: v1
+    kind: Namespace
+    name: payments
+    jsonpath: '{.metadata.labels.pod-security\.kubernetes\.io/enforce}'
+    equals: restricted
+  - description: api のコンテナが特権の昇格を禁じている (allowPrivilegeEscalation が false)
+    apiVersion: apps/v1
+    kind: Deployment
+    namespace: payments
+    name: api
+    jsonpath: '{.spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation}'
+    equals: "false"
+  - description: api のコンテナが capabilities をすべて落としている
+    apiVersion: apps/v1
+    kind: Deployment
+    namespace: payments
+    name: api
+    jsonpath: '{.spec.template.spec.containers[0].securityContext.capabilities.drop}'
+    contains: ALL
+  - description: 新しい Pod 2 つが動いている
+    apiVersion: apps/v1
+    kind: Deployment
+    namespace: payments
+    name: api
+    jsonpath: '{.status.updatedReplicas}/{.status.readyReplicas}/{.status.conditions[?(@.type=="Progressing")].reason}'
+    equals: 2/2/NewReplicaSetAvailable
+hint: |
+  ラベルは pod-security.kubernetes.io/enforce=restricted です。ラベルを付けても、動いている Pod はそのまま残ります。
+  restricted で要るもの: privileged を外す、allowPrivilegeEscalation: false、capabilities.drop: [ALL]、
+  runAsNonRoot: true、seccompProfile.type: RuntimeDefault。
+  Pod が作られないときは kubectl -n payments describe replicaset や kubectl -n payments get events で、拒否された理由が見られます。
+solution: |
+  kubectl label namespace payments pod-security.kubernetes.io/enforce=restricted
+
+  ラベルを付けると「既存の Pod は restricted に違反している」という警告が出ますが、動いている Pod は消えません。
+  Deployment を直します (kubectl -n payments edit deployment api)。
+
+    spec:
+      template:
+        spec:
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: api
+              securityContext:          # privileged: true を消す
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+
+  runAsNonRoot: true だけだと、イメージの既定のユーザーが root なので kubelet がコンテナを起動しません (CreateContainerConfigError)。
+  runAsUser で root 以外の UID を指定します。
+
+  kubectl -n payments rollout status deployment api で、新しい Pod に入れ替わったことを確かめます。
+answer: |
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: payments
+    labels:
+      pod-security.kubernetes.io/enforce: restricted
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: api
+    namespace: payments
+  spec:
+    replicas: 2
+    selector:
+      matchLabels:
+        app: api
+    template:
+      metadata:
+        labels:
+          app: api
+      spec:
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65534
+          seccompProfile:
+            type: RuntimeDefault
+        containers:
+          - name: api
+            image: registry.k8s.io/e2e-test-images/agnhost:2.39
+            args: ["netexec", "--http-port=8080"]
+            securityContext:
+              privileged: false
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop: ["ALL"]

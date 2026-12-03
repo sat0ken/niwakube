@@ -1,0 +1,137 @@
+id: cks-image-policy
+exam: CKS
+domain: サプライチェーンのセキュリティ
+title: 決めたレジストリのイメージしか使わせない
+weight: 7
+namespaces: [secure-apps, dev-apps]
+setup: |
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: secure-apps
+  ---
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: dev-apps
+nodeSetup:
+  # 前回の解答 (クラスタ全体のオブジェクト) を消す
+  - node: cp
+    run: |
+      set -e
+      kc=/etc/kubernetes/admin.conf
+      [ -f "$kc" ] || kc=/etc/rancher/k3s/k3s.yaml
+      sudo kubectl --kubeconfig "$kc" delete validatingadmissionpolicybinding allowed-registries --ignore-not-found >/dev/null
+      sudo kubectl --kubeconfig "$kc" delete validatingadmissionpolicy allowed-registries --ignore-not-found >/dev/null
+task: |
+  Namespace secure-apps では、registry.k8s.io のイメージしか使わせないことにします。
+  ValidatingAdmissionPolicy (CEL で書くアドミッションの検証) で次のようにしてください。
+
+  1. ValidatingAdmissionPolicy allowed-registries: Pod を作る・更新するとき、すべてのコンテナ (initContainers も) の
+     イメージが registry.k8s.io/ で始まっていなければ拒否する
+  2. ValidatingAdmissionPolicyBinding allowed-registries: そのポリシーを Namespace secure-apps にだけ当て、違反を拒否 (Deny) する
+
+  ほかの Namespace (dev-apps など) では、今までどおりどのレジストリのイメージも使えるようにしておいてください。
+  確かめるには kubectl run --dry-run=server が使えます。
+checks:
+  - description: ValidatingAdmissionPolicy allowed-registries がある
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingAdmissionPolicy
+    name: allowed-registries
+  - description: バインディングが違反を拒否する (Deny)
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingAdmissionPolicyBinding
+    name: allowed-registries
+    jsonpath: '{.spec.validationActions}'
+    contains: Deny
+  - description: secure-apps で registry.k8s.io のイメージは使える
+    node: cp
+    run: |
+      kc=/etc/kubernetes/admin.conf
+      [ -f "$kc" ] || kc=/etc/rancher/k3s/k3s.yaml
+      sudo kubectl --kubeconfig "$kc" -n secure-apps run allowed --image=registry.k8s.io/pause:3.10 --restart=Never --dry-run=server -o name >/dev/null
+  - description: secure-apps で docker.io のイメージは拒否される
+    node: cp
+    run: |
+      kc=/etc/kubernetes/admin.conf
+      [ -f "$kc" ] || kc=/etc/rancher/k3s/k3s.yaml
+      out=$(sudo kubectl --kubeconfig "$kc" -n secure-apps run denied --image=docker.io/library/nginx:1.29 --restart=Never --dry-run=server -o name 2>&1) && exit 1
+      echo "$out" | grep -qi forbidden
+  - description: dev-apps では docker.io のイメージも使える
+    node: cp
+    run: |
+      kc=/etc/kubernetes/admin.conf
+      [ -f "$kc" ] || kc=/etc/rancher/k3s/k3s.yaml
+      sudo kubectl --kubeconfig "$kc" -n dev-apps run allowed --image=docker.io/library/nginx:1.29 --restart=Never --dry-run=server -o name >/dev/null
+hint: |
+  ValidatingAdmissionPolicy の spec.matchConstraints.resourceRules で対象 (pods の CREATE と UPDATE) を選び、
+  spec.validations[].expression に CEL の式を書きます。object.spec.containers.all(c, c.image.startsWith('registry.k8s.io/')) のように書けます。
+  initContainers は無いこともあるので has() で確かめます。
+  当てる範囲はバインディングの spec.matchResources.namespaceSelector で選びます (kubernetes.io/metadata.name ラベル)。
+solution: |
+  apiVersion: admissionregistration.k8s.io/v1
+  kind: ValidatingAdmissionPolicy
+  metadata:
+    name: allowed-registries
+  spec:
+    failurePolicy: Fail
+    matchConstraints:
+      resourceRules:
+        - apiGroups: [""]
+          apiVersions: ["v1"]
+          operations: ["CREATE", "UPDATE"]
+          resources: ["pods"]
+    validations:
+      - expression: >-
+          object.spec.containers.all(c, c.image.startsWith('registry.k8s.io/')) &&
+          (!has(object.spec.initContainers) || object.spec.initContainers.all(c, c.image.startsWith('registry.k8s.io/')))
+        message: registry.k8s.io のイメージだけ使えます
+  ---
+  apiVersion: admissionregistration.k8s.io/v1
+  kind: ValidatingAdmissionPolicyBinding
+  metadata:
+    name: allowed-registries
+  spec:
+    policyName: allowed-registries
+    validationActions: ["Deny"]
+    matchResources:
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: secure-apps
+
+  確かめる:
+    kubectl -n secure-apps run x --image=docker.io/library/nginx --dry-run=server   → forbidden (ポリシーのメッセージ)
+    kubectl -n secure-apps run x --image=registry.k8s.io/pause:3.10 --dry-run=server  → 作れる
+
+  Deployment から作られる Pod も検証されます (ReplicaSet が Pod を作るときに拒否され、Events に出ます)。
+  validationActions を Warn や Audit にすると、拒否せずに警告や監査ログだけにできます。
+answer: |
+  apiVersion: admissionregistration.k8s.io/v1
+  kind: ValidatingAdmissionPolicy
+  metadata:
+    name: allowed-registries
+  spec:
+    failurePolicy: Fail
+    matchConstraints:
+      resourceRules:
+        - apiGroups: [""]
+          apiVersions: ["v1"]
+          operations: ["CREATE", "UPDATE"]
+          resources: ["pods"]
+    validations:
+      - expression: >-
+          object.spec.containers.all(c, c.image.startsWith('registry.k8s.io/')) &&
+          (!has(object.spec.initContainers) || object.spec.initContainers.all(c, c.image.startsWith('registry.k8s.io/')))
+        message: registry.k8s.io のイメージだけ使えます
+  ---
+  apiVersion: admissionregistration.k8s.io/v1
+  kind: ValidatingAdmissionPolicyBinding
+  metadata:
+    name: allowed-registries
+  spec:
+    policyName: allowed-registries
+    validationActions: ["Deny"]
+    matchResources:
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: secure-apps

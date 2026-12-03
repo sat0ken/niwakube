@@ -1,0 +1,119 @@
+id: cks-immutable
+exam: CKS
+domain: 監視、ログ、ランタイムセキュリティ
+title: コンテナのファイルシステムを読み取り専用にする
+weight: 5
+namespaces: [ledger-app]
+setup: |
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: ledger-app
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: worker
+    namespace: ledger-app
+  spec:
+    replicas: 1
+    selector:
+      matchLabels:
+        app: worker
+    template:
+      metadata:
+        labels:
+          app: worker
+      spec:
+        containers:
+          - name: worker
+            image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+            command: ["sh", "-c", "while true; do date > /tmp/heartbeat; sleep 5; done"]
+            readinessProbe:
+              exec:
+                command: ["cat", "/tmp/heartbeat"]
+              periodSeconds: 5
+task: |
+  Namespace ledger-app の Deployment worker は、/tmp/heartbeat にだけ書き込むアプリです。
+  コンテナが乗っ取られてもファイルを書き換えられないように、次のようにしてください。
+
+  1. コンテナのルートファイルシステムを読み取り専用にする
+  2. アプリが書き込む /tmp には emptyDir のボリュームをマウントし、そこだけ書けるようにする
+
+  コマンドとイメージは変えず、新しい Pod が Ready になるようにしてください。
+checks:
+  - description: ルートファイルシステムが読み取り専用
+    apiVersion: apps/v1
+    kind: Deployment
+    namespace: ledger-app
+    name: worker
+    jsonpath: '{.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem}'
+    equals: "true"
+  - description: /tmp にボリュームをマウントしている
+    apiVersion: apps/v1
+    kind: Deployment
+    namespace: ledger-app
+    name: worker
+    jsonpath: '{.spec.template.spec.containers[0].volumeMounts[?(@.mountPath=="/tmp")].name}'
+    exists: true
+  - description: 新しい Pod が Ready
+    apiVersion: apps/v1
+    kind: Deployment
+    namespace: ledger-app
+    name: worker
+    jsonpath: '{.status.updatedReplicas}/{.status.readyReplicas}/{.status.conditions[?(@.type=="Progressing")].reason}'
+    equals: 1/1/NewReplicaSetAvailable
+hint: |
+  コンテナの securityContext に readOnlyRootFilesystem があります。
+  それだけだと /tmp にも書けなくなり、readinessProbe が通りません。volumes に emptyDir を足し、volumeMounts で /tmp にマウントします。
+solution: |
+  kubectl -n ledger-app edit deployment worker
+
+    spec:
+      template:
+        spec:
+          containers:
+            - name: worker
+              securityContext:
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir: {}
+
+  確かめる: kubectl -n ledger-app exec deploy/worker -- touch /etc/x は Read-only file system で失敗し、
+  kubectl -n ledger-app exec deploy/worker -- cat /tmp/heartbeat は読めます。
+answer: |
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: worker
+    namespace: ledger-app
+  spec:
+    replicas: 1
+    selector:
+      matchLabels:
+        app: worker
+    template:
+      metadata:
+        labels:
+          app: worker
+      spec:
+        containers:
+          - name: worker
+            image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+            command: ["sh", "-c", "while true; do date > /tmp/heartbeat; sleep 5; done"]
+            readinessProbe:
+              exec:
+                command: ["cat", "/tmp/heartbeat"]
+              periodSeconds: 5
+            securityContext:
+              readOnlyRootFilesystem: true
+            volumeMounts:
+              - name: tmp
+                mountPath: /tmp
+        volumes:
+          - name: tmp
+            emptyDir: {}

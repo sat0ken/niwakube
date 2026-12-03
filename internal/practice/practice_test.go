@@ -287,7 +287,7 @@ checks:
 	}{
 		"ok":                {"x-1", base, ""},
 		"id vs file name":   {"x-2", base, "file name"},
-		"bad exam":          {"x-1", strings.Replace(base, "CKAD", "CKS", 1), "exam"},
+		"bad exam":          {"x-1", strings.Replace(base, "CKAD", "CKZ", 1), "exam"},
 		"protected ns":      {"x-1", strings.Replace(base, "[a]", "[kube-system]", 1), "cannot be used"},
 		"name and selector": {"x-1", base + "    selector: app=x\n", "exactly one"},
 		"object and node":   {"x-1", base + "    node: cp\n    run: x\n", "exactly one"},
@@ -641,5 +641,33 @@ func TestTroubleshootingProblems(t *testing.T) {
 	}
 	if n < 5 {
 		t.Errorf("want at least 5 troubleshooting problems, got %d", n)
+	}
+}
+
+func TestCKSProblems(t *testing.T) {
+	ps, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, p := range ps {
+		if p.Exam != "CKS" {
+			continue
+		}
+		n++
+		// kube-apiserver のマニフェストを書き換える手順は、作り直された kube-apiserver が応えるまで待つこと
+		// (待たないと、続けて動く手順や次の問題の出題が API サーバーに届かない)
+		for name, steps := range map[string][]Step{"nodeSetup": p.NodeSetup, "cleanup": p.Cleanup, "answerRun": p.AnswerRun} {
+			for i, st := range steps {
+				edits := strings.Contains(st.Run, "manifests/kube-apiserver.yaml") &&
+					(strings.Contains(st.Run, "sed -i") || strings.Contains(st.Run, "python3"))
+				if edits && !strings.Contains(st.Run, "/readyz") {
+					t.Errorf("%s %s %d edits the kube-apiserver manifest but does not wait for /readyz", p.ID, name, i+1)
+				}
+			}
+		}
+	}
+	if n < 10 {
+		t.Errorf("want at least 10 CKS problems, got %d", n)
 	}
 }

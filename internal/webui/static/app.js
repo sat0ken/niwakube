@@ -845,7 +845,7 @@ async function viewTerminal(name) {
   teardown = mountTerminal(document.getElementById("term"), name, document.getElementById("term-status"), document.getElementById("term-reconnect"));
 }
 
-// ---------- 練習問題 (CKA / CKAD) ----------
+// ---------- 練習問題 (CKA / CKAD / CKS) ----------
 
 const PRACTICE_CLUSTER_KEY = "niwakube.practice.cluster";
 const storageGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -857,13 +857,15 @@ async function viewPractice() {
   const problems = await api("GET", "/api/practice/problems");
   const exams = [...new Set(problems.map((p) => p.exam))];
   app.innerHTML = html`
-    <h1>練習問題 (CKA / CKAD / トラブルシューティング)</h1>
+    <h1>練習問題 (CKA / CKAD / CKS / トラブルシューティング)</h1>
     <div class="card">
-      <p>本物のクラスタで CKA / CKAD の練習ができます。問題を開くと、左に問題文、右にクラスタのターミナルが出ます。
+      <p>本物のクラスタで CKA / CKAD / CKS の練習ができます。問題を開くと、左に問題文、右にクラスタのターミナルが出ます。
         「出題する」で問題の Namespace を作り直し、ターミナルの kubectl で解いたら「採点」を押します。</p>
       <p>トラブルシューティングの課題では、niwakube がクラスタをわざと壊します (コンテナランタイムを止める、ディスクを埋める、
         ノードの通信を切る、コントロールプレーンや CoreDNS の設定を壊す、など)。原因を探して直し、「採点」で確かめます。
         壊したものは、ほかの問題を出すときに元に戻ります。</p>
+      <p>CKS の問題では、NetworkPolicy、Pod Security Admission、監査ログ、Secret の暗号化、AppArmor、gVisor、kubelet の設定など、
+        クラスタとノードの守りを固めます。kube-apiserver の設定を書き換える問題もあるので、練習用のクラスタで解いてください。</p>
       <p class="hint">問題は公開されている出題範囲に沿ったオリジナルで、本物の試験問題ではありません。
         練習用のクラスタを 1 つ作っておくと、ほかのクラスタを壊す心配がありません (試験と同じ kubeadm、ワーカー 1 台以上がおすすめ)。
         「ノードに SSH」の問題 (CKA) は、ターミナルから ssh cp / ssh worker でノードに入って解きます。
