@@ -14,6 +14,7 @@ import (
 
 	"github.com/sat0ken/niwakube/internal/auth"
 	"github.com/sat0ken/niwakube/internal/backend"
+	"github.com/sat0ken/niwakube/internal/catalog"
 	"github.com/sat0ken/niwakube/internal/cluster"
 	"github.com/sat0ken/niwakube/internal/handson"
 	"github.com/sat0ken/niwakube/internal/ipam"
@@ -47,6 +48,8 @@ type Options struct {
 	Cache *regcache.Cache
 	// Handson は CloudNative Days のハンズオンの資料。nil なら使えない (501)
 	Handson *handson.Service
+	// Catalog はあとから入れるアドオンのカタログ。nil なら使えない (501)
+	Catalog *catalog.Manager
 	// Auth はログイン (Google / GitHub) と API トークン。nil ならログインなし (今までどおり)
 	Auth *auth.Authenticator
 }
@@ -106,6 +109,9 @@ func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts
 //	GET    /api/handson/files/{path...}     資料の画像 (GitHub から取る)
 //	GET    /api/clusters/{name}/handson/progress            ハンズオンの進み具合 (終えた章と時刻)
 //	PUT    /api/clusters/{name}/handson/progress/{chapter}  {"done":true} 章を終えた / {"done":false} 取り消す
+//	GET    /api/clusters/{name}/addons          アドオンのカタログと、クラスタでの状態
+//	POST   /api/clusters/{name}/addons/{id}     アドオンを入れる (入っていれば最新の chart に上げる) (202)
+//	DELETE /api/clusters/{name}/addons/{id}     アドオンを外す (202)
 //	GET    /api/clusters/{name}/talosconfig  Talos のみ (?proxy= で proxy-url を入れる)
 //	GET    /api/clusters/{name}/forwards     ホストのポートからクラスタへの転送の一覧
 //	POST   /api/clusters/{name}/forwards     {"hostPort":8080,"ip":"172.30.1.100","port":80}
@@ -152,6 +158,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/handson/chapters", s.listHandson)
 	mux.HandleFunc("GET /api/handson/chapters/{id}", s.handsonPage)
 	mux.HandleFunc("GET /api/handson/files/{path...}", s.handsonFile)
+	mux.HandleFunc("GET /api/clusters/{name}/addons", s.listAddons)
+	mux.HandleFunc("POST /api/clusters/{name}/addons/{id}", s.installAddon)
+	mux.HandleFunc("DELETE /api/clusters/{name}/addons/{id}", s.uninstallAddon)
 	mux.HandleFunc("GET /api/clusters/{name}/handson/progress", s.handsonProgress)
 	mux.HandleFunc("PUT /api/clusters/{name}/handson/progress/{chapter}", s.setHandsonProgress)
 	mux.HandleFunc("GET /api/practice/problems", s.listProblems)
@@ -323,6 +332,9 @@ func (s *Server) deleteCluster(w http.ResponseWriter, r *http.Request) {
 	}
 	// 消したクラスタのターミナルのホーム (ハンズオン用のクラスタで残しているもの) と、ハンズオンの進み具合も消す
 	s.pruneClusterData(r)
+	if s.opts.Catalog != nil {
+		s.opts.Catalog.Forget(r.PathValue("name"))
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -516,17 +528,18 @@ type errorBody struct {
 
 func statusFor(err error) int {
 	switch {
-	case errors.Is(err, machine.ErrInvalid), errors.Is(err, backend.ErrImageNotFound), errors.Is(err, practice.ErrUnsupported):
+	case errors.Is(err, machine.ErrInvalid), errors.Is(err, backend.ErrImageNotFound), errors.Is(err, practice.ErrUnsupported),
+		errors.Is(err, catalog.ErrUnavailable):
 		return http.StatusBadRequest
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, backend.ErrNotFound), errors.Is(err, practice.ErrNotFound),
-		errors.Is(err, handson.ErrNotFound):
+		errors.Is(err, handson.ErrNotFound), errors.Is(err, catalog.ErrNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, handson.ErrInvalid):
 		return http.StatusBadRequest
 	case errors.Is(err, store.ErrExists), errors.Is(err, backend.ErrAlreadyExists), errors.Is(err, ipam.ErrExhausted),
-		errors.Is(err, machine.ErrPartOfCluster), errors.Is(err, cluster.ErrBusy):
+		errors.Is(err, machine.ErrPartOfCluster), errors.Is(err, cluster.ErrBusy), errors.Is(err, catalog.ErrBusy):
 		return http.StatusConflict
-	case errors.Is(err, backend.ErrNotSupported):
+	case errors.Is(err, backend.ErrNotSupported), errors.Is(err, catalog.ErrNoHelm):
 		return http.StatusNotImplemented
 	default:
 		return http.StatusInternalServerError

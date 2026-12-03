@@ -488,6 +488,7 @@ async function viewCluster(name) {
         <button class="primary" type="submit" ${clusterBusy ? raw("disabled") : ""}>スナップショットを取る</button>
       </form>
     </div>` : ""}
+    <div class="card" id="addons-card"><h2>アドオン</h2><p class="hint">読み込み中…</p></div>
     <div class="card">
       <h2>ポートの転送 (LAN からの入口)</h2>
       <p class="hint">ミニPC のポートをクラスタの IP (LoadBalancer の IP など) に転送します。LAN の PC から <code>&lt;ミニPC の IP&gt;:ポート</code> で届きます。</p>
@@ -541,6 +542,7 @@ async function viewCluster(name) {
       render();
     } catch (err) { toast(err.message, true); ambientBtn.disabled = false; ambientBtn.textContent = "Istio ambient の章のクラスタを作る"; }
   });
+  loadAddons(c);
   app.querySelectorAll("[data-del-forward]").forEach((b) => b.addEventListener("click", async () => {
     try { await api("DELETE", `/api/clusters/${enc}/forwards/${b.dataset.delForward}`); toast("転送を削除しました"); render(); } catch (err) { toast(err.message, true); }
   }));
@@ -843,6 +845,65 @@ async function viewTerminal(name) {
       ミニPC の権限の無い一時ユーザーで動き、ホームはこのセッションだけのもので、閉じると消えます。</p>`;
   // ほかの画面に移るときに閉じる
   teardown = mountTerminal(document.getElementById("term"), name, document.getElementById("term-status"), document.getElementById("term-reconnect"));
+}
+
+// ---------- アドオンのカタログ ----------
+
+const ADDON_STATE = { installing: ["warn", "入れています…"], uninstalling: ["warn", "外しています…"], installed: ["ok", "入っています"], failed: ["danger", "失敗"] };
+let addonTimer = null;
+
+// loadAddons はクラスタの画面のアドオンのカードを埋める。入れている・外している間は 5 秒ごとに読み直す。
+async function loadAddons(c) {
+  clearTimeout(addonTimer);
+  const card = document.getElementById("addons-card");
+  if (!card) return;
+  const enc = encodeURIComponent(c.name);
+  let list;
+  try {
+    list = await api("GET", `/api/clusters/${enc}/addons`);
+  } catch (err) {
+    card.innerHTML = html`<h2>アドオン</h2><p class="hint">読み込めません: ${err.message}</p>`;
+    return;
+  }
+  if (!document.body.contains(card)) return; // ほかの画面に移った
+  const busy = list.some((a) => a.state === "installing" || a.state === "uninstalling");
+  card.innerHTML = html`
+    <h2>アドオン</h2>
+    <p class="hint">よく使うものを Helm chart で入れます (ミニPC の helm を使い、そのときの最新の chart を入れます。もう一度押すと最新に上げます)。
+      入れ終わるまで数分かかります。メモリは目安で、ワーカーに空きが要ります。</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>アドオン</th><th>状態</th><th class="num">メモリの目安</th><th></th></tr></thead>
+      <tbody>${list.map((a) => {
+        const [cls, label] = ADDON_STATE[a.state] || ["", "入っていません"];
+        const installed = a.state === "installed" || (a.state === "failed" && a.version);
+        return html`<tr>
+          <td><strong>${a.name}</strong> <span class="tag">${a.category}</span><div class="hint">${a.description}</div>
+            ${installed ? html`<details><summary class="hint">使い方</summary><p class="hint">${a.usage}</p></details>` : ""}</td>
+          <td>${a.state ? html`<span class="badge ${cls}">${label}</span>` : html`<span class="hint">${label}</span>`}
+            ${a.version ? html`<div class="hint">chart ${a.version}${a.appVersion ? ` · ${a.appVersion}` : ""}</div>` : ""}
+            ${a.url ? html`<div><a href="${a.url}" target="_blank" rel="noopener">${a.url}</a> <span class="hint">(ミニPC から。LAN からは下のポートの転送で)</span></div>` : ""}
+            ${a.error ? html`<div class="hint">${a.error}</div>` : ""}
+            ${!a.available && a.reason ? html`<div class="hint">${a.reason}</div>` : ""}</td>
+          <td class="num">${a.memoryMiB >= 1024 ? `${a.memoryMiB / 1024} GiB` : `${a.memoryMiB} MiB`}</td>
+          <td class="actions">${a.available ? html`
+            <button class="${installed ? "" : "primary"}" data-addon-install="${a.id}" ${busy ? raw("disabled") : ""}>${installed ? "最新に上げる" : "入れる"}</button>
+            ${installed ? html`<button class="danger" data-addon-uninstall="${a.id}" ${busy ? raw("disabled") : ""}>外す</button>` : ""}` : ""}</td>
+        </tr>`;
+      })}</tbody>
+    </table></div>`;
+  card.querySelectorAll("[data-addon-install]").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    try { await api("POST", `/api/clusters/${enc}/addons/${b.dataset.addonInstall}`); toast("入れ始めました (数分かかります)"); } catch (err) { toast(err.message, true); }
+    loadAddons(c);
+  }));
+  card.querySelectorAll("[data-addon-uninstall]").forEach((b) => b.addEventListener("click", async () => {
+    const a = list.find((x) => x.id === b.dataset.addonUninstall);
+    if (!confirm(`${a.name} を外します。${a.namespace === "kube-system" ? "" : `Namespace ${a.namespace} も消えます。`}よろしいですか?`)) return;
+    b.disabled = true;
+    try { await api("DELETE", `/api/clusters/${enc}/addons/${a.id}`); toast("外し始めました"); } catch (err) { toast(err.message, true); }
+    loadAddons(c);
+  }));
+  if (busy) addonTimer = setTimeout(() => loadAddons(c), 5000);
 }
 
 // ---------- 練習問題 (CKA / CKAD) ----------

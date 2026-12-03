@@ -365,6 +365,31 @@ curl -s -X POST localhost:8080/api/clusters/demo/snapshots/before-upgrade/restor
 - 進み具合はクラスタの `operation` に出る。クラスタを消すと、そのスナップショットも消える
 - 別の名前のクラスタとして複製することはできない (ノードの IP やホスト名が証明書と etcd に入っているため)
 
+### アドオンのカタログ
+
+クラスタの画面の「アドオン」から、よく使うものをボタン 1 つで入れられる。niwakubed がミニPC の helm を
+クラスタの admin の kubeconfig で動かし、上流の Helm chart のそのときの最新を入れる (`helm upgrade --install --wait`)。
+もう一度押すと最新の chart に上げ、「外す」で `helm uninstall` して Namespace も消す。
+
+| アドオン | Namespace | メモリの目安 | niwakube での設定 |
+|---|---|---|---|
+| metrics-server | kube-system | 100 MiB | kubelet の自己署名の証明書を確かめない (`--kubelet-insecure-tls`)。k3s は組み込みなので出さない |
+| cert-manager | cert-manager | 200 MiB | CRD も入れる |
+| Argo CD | argocd | 1 GiB | 画面を http で出し、LoadBalancer の IP を付ける (Cilium / k3s) |
+| kube-prometheus-stack | monitoring | 2 GiB | Grafana に LoadBalancer の IP を付ける。ほかの Namespace の ServiceMonitor も集める。Namespace を privileged にする (node-exporter) |
+
+- ホストに helm が要る (`scripts/host-setup.sh` で入る)。helm のキャッシュは `<データディレクトリ>/helm`
+- 画面のあるもの (Argo CD、Grafana) は、LoadBalancer の IP の URL をカードに出す。ミニPC から開け、LAN からは「ポートの転送」で届く。
+  初期パスワードの取り方はカードの「使い方」にある
+- ハンズオン用のクラスタ (`cnd-handson`) では使えない (ハンズオンの手順で入れるため)
+- 外しても CRD は残る (cert-manager、Argo CD、Prometheus Operator の CRD)
+
+| メソッド | パス | 説明 |
+|---|---|---|
+| GET | `/api/clusters/{name}/addons` | カタログと、クラスタでの状態 (`state`: 空 / installing / uninstalling / installed / failed、chart のバージョン、画面の URL) |
+| POST | `/api/clusters/{name}/addons/{id}` | 入れる (入っていれば最新に上げる)。裏で動かすので 202 |
+| DELETE | `/api/clusters/{name}/addons/{id}` | 外す。202 |
+
 ### 練習問題 (CKA / CKAD / トラブルシューティング)
 
 Web UI の「練習」で、本物のクラスタを使って CKA / CKAD の練習ができる。問題を開くと左に問題文、右にクラスタのターミナルが出る。
