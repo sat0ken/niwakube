@@ -304,7 +304,7 @@ func (m *Manager) List(ctx context.Context, cluster string) ([]Status, error) {
 	if m.Helm != "" || m.run != nil {
 		if t.Env.Ready {
 			lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			out, err := m.helm(lctx, string(t.Kubeconfig), "list", "--all-namespaces", "--all", "-o", "json")
+			out, err := m.helm(lctx, string(t.Kubeconfig), "list", "--all-namespaces", "-o", "json")
 			cancel()
 			if err != nil {
 				return nil, fmt.Errorf("helm list: %w: %s", err, lastLines(out, 3))
