@@ -27,10 +27,9 @@ nodeSetup:
 
         file,
 
-        # コンテナランタイム (unconfined) からのシグナルで止められるようにする。
-        # 書かないと、シグナルを制限する AppArmor (Ubuntu 24.04 以降) では Pod が止まらない
-        signal (receive) peer=unconfined,
-        signal (send, receive) peer=k8s-deny-write,
+        # シグナルは制限しない。書かないと、シグナルを制限する AppArmor (Ubuntu 24.04 以降) では
+        # コンテナランタイム (crun / runc にもプロファイルがある) が止めるシグナルを受け取れず、Pod が止まらない
+        signal,
 
         # すべてのファイルへの書き込みを禁じる
         deny /** w,
@@ -98,7 +97,7 @@ solution: |
     kubectl -n apparmor exec writer -- touch /tmp/x              → Permission denied
 
   プロファイルが読み込まれていないノードに載ると、Pod は Blocked (CreateContainerError) になります。
-  自分でプロファイルを書くときは signal (receive) peer=unconfined を入れます。無いと、コンテナランタイムからの
+  自分でプロファイルを書くときは、シグナルを受け取れるように signal の規則を入れます。無いと、コンテナランタイムからの
   停止のシグナルが届かず、Pod を消しても Terminating のまま止まりません。
   以前は annotation (container.apparmor.security.beta.kubernetes.io/<コンテナ名>) で指定していましたが、
   Kubernetes 1.30 からは securityContext の appArmorProfile を使います。
