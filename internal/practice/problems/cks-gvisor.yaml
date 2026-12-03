@@ -16,15 +16,19 @@ nodeSetup:
     run: |
       set -e
       if [ ! -x /usr/local/bin/runsc ] || [ ! -x /usr/local/bin/containerd-shim-runsc-v1 ]; then
+        # リリースは runsc と containerd-shim-runsc-v1 と補助のバイナリ (gvisor-bin/) をまとめた tar
         url="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
+        command -v bzip2 >/dev/null || sudo apt-get install -y -q bzip2 >/dev/null
         tmp=$(mktemp -d)
         cd "$tmp"
-        for f in runsc containerd-shim-runsc-v1; do
-          curl -fsSL --retry 5 -o "$f" "$url/$f"
-          curl -fsSL --retry 5 -o "$f.sha512" "$url/$f.sha512"
-        done
-        sha512sum -c runsc.sha512 -c containerd-shim-runsc-v1.sha512 >/dev/null
-        sudo install -m 0755 runsc containerd-shim-runsc-v1 /usr/local/bin/
+        curl -fsSL --retry 5 -o gvisor.tar.bz2 "$url/gvisor.tar.bz2"
+        curl -fsSL --retry 5 -o gvisor.tar.bz2.sha512 "$url/gvisor.tar.bz2.sha512"
+        sha512sum -c gvisor.tar.bz2.sha512 >/dev/null
+        sudo rm -rf /opt/gvisor
+        sudo mkdir -p /opt/gvisor
+        sudo tar -xjf gvisor.tar.bz2 -C /opt/gvisor
+        sudo ln -sf /opt/gvisor/runsc /usr/local/bin/runsc
+        sudo ln -sf /opt/gvisor/containerd-shim-runsc-v1 /usr/local/bin/containerd-shim-runsc-v1
         cd /
         rm -rf "$tmp"
       fi
