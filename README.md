@@ -418,6 +418,8 @@ webhook の設定 (helm の外でアドオンが作り、残ったもの) も消
 | Envoy Gateway | envoy-gateway-system | 512 MiB | Gateway API (experimental) と Envoy Gateway の CRD は、大きくて helm のリリースに入らないので、`gateway-crds-helm` を template して server-side apply で入れる |
 | Kyverno | kyverno | 512 MiB | 外すときに Kyverno を止めて webhook を消させる (`webhooksCleanup`)。cleanup-controller の webhook の設定は残るので niwakube が消す |
 | External Secrets Operator | external-secrets | 256 MiB | CRD も入れる |
+| Loki + Alloy | logging | 768 MiB | Loki は 1 つの Pod (Monolithic) で、ログは emptyDir に 3 日分。Alloy (Promtail の後継) が全 Pod のログを API サーバーから読んで送る。kube-prometheus-stack の Grafana にデータソース Loki を足す |
+| Istio (ambient) | istio-system | 768 MiB | base、istiod、istio-cni、ztunnel の 4 つの chart を入れる。CNI が flannel の kubeadm・k3s のクラスタだけ (Cilium は設定の変更が要る)。k3s では `global.platform=k3s` |
 
 - ホストに helm が要る (`scripts/host-setup.sh` で入る)。helm のキャッシュは `<データディレクトリ>/helm`
 - 画面のあるもの (Argo CD、Grafana、Headlamp) は、LoadBalancer の IP の URL をカードに出す。ミニPC から開け、LAN からは「ポートの転送」で届く。
@@ -425,6 +427,9 @@ webhook の設定 (helm の外でアドオンが作り、残ったもの) も消
   Headlamp は 4466 番で出す
 - ハンズオン用のクラスタ (`cnd-handson`) では使えない (ハンズオンの手順で入れるため)
 - 外しても CRD は残る (cert-manager、Argo CD、Prometheus Operator、Gateway API と Envoy Gateway の CRD)
+- chart が複数あるもの (Loki + Alloy、Istio) は順に入れ、逆の順に外す。どれかが欠けているとカードに出す
+- Grafana の sidecar はほかの Namespace のデータソースの ConfigMap も読む。kube-prometheus-stack を前に入れたクラスタで
+  Loki のデータソースを出すには、kube-prometheus-stack の「最新に上げる」を押す
 
 | メソッド | パス | 説明 |
 |---|---|---|

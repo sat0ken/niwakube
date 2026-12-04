@@ -50,8 +50,8 @@ jobs:
           # ワーカーのサイズ・台数の変更とスナップショット (時間がかかる) は、このジョブだけで試す
           - { distro: k3s, cni: cilium, runtime: runc, runtimes: "crun youki", lifecycle: "1" }
           - { distro: kubeadm, cni: cilium, runtime: crun, runtimes: "crun youki", addons: "metrics-server argo-cd envoy-gateway cert-manager" }
-          - { distro: k3s, cni: flannel, runtime: runc, runtimes: "", addons: "headlamp external-secrets" }
-          - { distro: talos, cni: cilium, runtime: runc, runtimes: "", addons: "kube-prometheus-stack kyverno" }
+          - { distro: k3s, cni: flannel, runtime: runc, runtimes: "", addons: "headlamp external-secrets istio-ambient" }
+          - { distro: talos, cni: cilium, runtime: runc, runtimes: "", addons: "kube-prometheus-stack loki kyverno" }
           # CloudNative Days のハンズオン用のクラスタ (kubeadm v1.36、Envoy Gateway、Cilium Ingress、ポートの転送)
           - { distro: kubeadm, cni: cilium, runtime: runc, runtimes: "", profile: cnd-handson }
           # ハンズオンの Istio ambient の章の 2 つ目のクラスタ (flannel + kube-proxy、StorageClass standard、28080 → 32766)

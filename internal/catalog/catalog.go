@@ -1,5 +1,5 @@
 // Package catalog は、できたクラスタにあとから入れるアドオン (Argo CD、kube-prometheus-stack、cert-manager、
-// metrics-server、Headlamp、Envoy Gateway、Kyverno、External Secrets Operator) のカタログ。
+// metrics-server、Headlamp、Envoy Gateway、Kyverno、External Secrets Operator、Loki + Alloy、Istio ambient) のカタログ。
 // Web UI のボタン 1 つで入れられるようにする。
 //
 // niwakubed がホストの helm を、クラスタの admin の kubeconfig で動かし、上流の Helm chart を入れる
@@ -68,6 +68,28 @@ type Addon struct {
 	builtin func(Env) string
 	// crds は、大きくて helm のリリースに収まらない CRD を入れる chart (helm template して server-side apply する)
 	crds *crdChart
+	// before・after は、このアドオンの chart (Release / Chart) の前とあとに入れる chart (Istio、Loki と Alloy のように
+	// chart が複数あるもの)。外すときは逆の順に外す。状態とバージョンは Release / Chart のものを出す
+	before, after []part
+	// manifests は chart を入れたあとに apply するマニフェスト (Grafana のデータソースなど)。Namespace ごと消える場所に置く
+	manifests func(Env) string
+	// unsupported はこのクラスタで使えない理由 (CNI の組み合わせなど。使えるなら空)
+	unsupported func(Env) string
+}
+
+// part はアドオンが入れる、ほかの helm のリリース。
+type part struct {
+	Release string
+	Chart   string
+	Repo    string // 空ならアドオンの Repo
+	values  func(Env) string
+}
+
+// release はアドオンが入れる helm のリリースを、入れる順に返す。
+func (a *Addon) releases() []part {
+	out := append([]part{}, a.before...)
+	out = append(out, part{Release: a.Release, Chart: a.Chart, values: a.values})
+	return append(out, a.after...)
 }
 
 // crdChart は CRD だけの chart (アドオンと同じリポジトリにある)。
@@ -77,11 +99,13 @@ type crdChart struct {
 }
 
 // chartArgs は helm に渡す chart の指定 (OCI なら参照、そうでなければ chart の名前と --repo)。
-func (a *Addon) chartArgs(chart string) []string {
-	if strings.HasPrefix(a.Repo, "oci://") {
-		return []string{strings.TrimSuffix(a.Repo, "/") + "/" + chart}
+func (a *Addon) chartArgs(chart string) []string { return chartArgs(a.Repo, chart) }
+
+func chartArgs(repo, chart string) []string {
+	if strings.HasPrefix(repo, "oci://") {
+		return []string{strings.TrimSuffix(repo, "/") + "/" + chart}
 	}
-	return []string{chart, "--repo", a.Repo}
+	return []string{chart, "--repo", repo}
 }
 
 // UI は Web の画面の Service。
@@ -156,7 +180,7 @@ var Addons = []*Addon{
 		Namespace: "monitoring", Release: "kube-prometheus-stack", MemoryMiB: 2048,
 		UI: &UI{Service: "grafana", Port: 80, Scheme: "http", K3sPort: 3000},
 		Usage: "Grafana のユーザー admin、パスワードは kubectl -n monitoring get secret grafana -o jsonpath='{.data.admin-password}' | base64 -d で取れます。" +
-			"ほかの Namespace の ServiceMonitor / PodMonitor も集めます。メトリクスは 3 日分で、Pod を作り直すと消えます。外しても CRD は残ります。",
+			"ほかの Namespace の ServiceMonitor / PodMonitor と、Grafana のデータソースの ConfigMap (ラベル grafana_datasource=1) も読みます。メトリクスは 3 日分で、Pod を作り直すと消えます。外しても CRD は残ります。",
 		privileged: true,
 		// kube-proxy、kube-scheduler、kube-controller-manager、etcd のメトリクスは 127.0.0.1 で待ち受ける (kubeadm) か無い (Cilium) ので取らない
 		values: func(e Env) string {
@@ -177,6 +201,10 @@ prometheus:
     ruleSelectorNilUsesHelmValues: false
 grafana:
   fullnameOverride: grafana
+  # ほかの Namespace のデータソースの ConfigMap (Loki のアドオンが置く) も読む
+  sidecar:
+    datasources:
+      searchNamespace: ALL
 `
 			if e.loadBalancer() {
 				v += "  service:\n    type: LoadBalancer\n"
@@ -240,6 +268,158 @@ grafana:
 			"試すだけなら SecretStore の provider に fake (値をそのまま書く) が使えます。",
 		values: func(Env) string { return "installCRDs: true\n" },
 	},
+	{
+		ID: "loki", Name: "Loki + Alloy", Category: "監視",
+		Description: "クラスタの全 Pod のログを集めて (Alloy)、ためて検索する (Loki)。kube-prometheus-stack の Grafana から LogQL で見られる",
+		Repo:        "https://grafana-community.github.io/helm-charts", Chart: "loki",
+		Namespace: "logging", Release: "loki", MemoryMiB: 768,
+		Usage: "kube-prometheus-stack の Grafana の Explore で、データソース Loki を選び {namespace=\"default\"} のように検索します" +
+			" (データソースは自動で足します。kube-prometheus-stack を前に入れた場合は「最新に上げる」を押してから)。" +
+			"ログは 3 日分で、Pod を作り直すと消えます。Loki の API は http://loki.logging.svc:3100 です。",
+		// Loki は 1 つの Pod で動かし (Monolithic)、ログはその Pod のディスク (emptyDir) にためる
+		values: func(Env) string {
+			return `deploymentMode: Monolithic
+loki:
+  auth_enabled: false
+  commonConfig:
+    replication_factor: 1
+  storage:
+    type: filesystem
+  schemaConfig:
+    configs:
+      - from: "2024-04-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: loki_index_
+          period: 24h
+  limits_config:
+    retention_period: 72h
+  compactor:
+    retention_enabled: true
+    delete_request_store: filesystem
+singleBinary:
+  replicas: 1
+  persistence:
+    enabled: false
+write:
+  replicas: 0
+read:
+  replicas: 0
+backend:
+  replicas: 0
+gateway:
+  enabled: false
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
+lokiCanary:
+  enabled: false
+test:
+  enabled: false
+`
+		},
+		// Alloy (Promtail の後継) は 1 つの Pod で、全 Pod のログを API サーバーから読む (ノードの /var/log を
+		// マウントしないので、Namespace を privileged にしなくてよい)
+		after: []part{{Release: "alloy", Chart: "alloy", Repo: "https://grafana.github.io/helm-charts", values: func(Env) string {
+			return `fullnameOverride: alloy
+controller:
+  type: deployment
+  replicas: 1
+alloy:
+  configMap:
+    content: |
+      discovery.kubernetes "pods" {
+        role = "pod"
+      }
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_node_name"]
+          target_label  = "node"
+        }
+      }
+      loki.source.kubernetes "pods" {
+        targets    = discovery.relabel.pods.output
+        forward_to = [loki.write.default.receiver]
+      }
+      loki.write "default" {
+        endpoint {
+          url = "http://loki:3100/loki/api/v1/push"
+        }
+      }
+`
+		}}},
+		// kube-prometheus-stack の Grafana の sidecar が読むデータソース
+		manifests: func(Env) string {
+			return `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-grafana-datasource
+  namespace: logging
+  labels:
+    grafana_datasource: "1"
+    app.kubernetes.io/managed-by: niwakube
+data:
+  loki.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Loki
+        type: loki
+        uid: loki
+        access: proxy
+        url: http://loki.logging.svc:3100
+`
+		},
+	},
+	{
+		ID: "istio-ambient", Name: "Istio (ambient)", Category: "ネットワーク",
+		Description: "サイドカーの無いサービスメッシュ。ノードごとの ztunnel が Pod の通信を mTLS で暗号化し、waypoint を足すと HTTP のルーティングや認可もできる",
+		Repo:        "https://istio-release.storage.googleapis.com/charts", Chart: "istiod",
+		Namespace: "istio-system", Release: "istiod", MemoryMiB: 768,
+		Usage: "Namespace にラベル istio.io/dataplane-mode=ambient を付けると、その Namespace の Pod の通信が ztunnel を通り、mTLS で暗号化されます (Pod を作り直す必要はありません)。" +
+			"HTTP のルーティングや認可 (L7) は、istioctl waypoint apply で waypoint を足します。外すと Istio の CRD も消えます。",
+		privileged: true, // istio-cni と ztunnel はノードのネットワークを触る
+		unsupported: func(e Env) string {
+			switch {
+			case e.CNI == "cilium":
+				return "Cilium と組み合わせるには Cilium の設定 (cni.exclusive=false など) を変える必要があるので、CNI が flannel のクラスタで使えます"
+			case e.Distro == "talos":
+				return "Talos のクラスタでは確かめていません (kubeadm、k3s の flannel のクラスタで使えます)"
+			}
+			return ""
+		},
+		before: []part{{Release: "istio-base", Chart: "base"}},
+		values: func(Env) string {
+			return "profile: ambient\npilot:\n  resources:\n    requests:\n      cpu: 100m\n      memory: 256Mi\n"
+		},
+		after: []part{
+			{Release: "istio-cni", Chart: "cni", values: func(e Env) string {
+				v := "profile: ambient\n"
+				if e.Distro == "k3s" {
+					v += "global:\n  platform: k3s\n" // k3s の CNI の設定とプラグインの場所
+				}
+				return v
+			}},
+			{Release: "ztunnel", Chart: "ztunnel", values: func(Env) string {
+				return "profile: ambient\nresources:\n  requests:\n    cpu: 50m\n    memory: 128Mi\n"
+			}},
+		},
+	},
 }
 
 // Get はアドオンを返す。
@@ -266,6 +446,8 @@ func (a *Addon) unavailable(e Env) string {
 		return "ハンズオンのクラスタには、ハンズオンの手順で入れます"
 	case a.builtin != nil && a.builtin(e) != "":
 		return a.builtin(e)
+	case a.unsupported != nil && a.unsupported(e) != "":
+		return a.unsupported(e)
 	case !e.Ready:
 		return "クラスタが Ready ではありません"
 	}
@@ -450,6 +632,21 @@ func (m *Manager) List(ctx context.Context, cluster string) ([]Status, error) {
 				}
 			}
 		}
+		// chart が複数あるものは、ほかのリリースもそろっているか見る
+		if st.State == "installed" {
+			for _, p := range append(append([]part{}, a.before...), a.after...) {
+				if st.State != "installed" {
+					break // 最初に見つけたものを出す
+				}
+				i := slices.IndexFunc(rels, func(r release) bool { return r.Name == p.Release && r.Namespace == a.Namespace })
+				switch {
+				case i < 0:
+					st.State, st.Error = "failed", p.Release+" が入っていません (もう一度入れてください)"
+				case rels[i].Status != "deployed":
+					st.State, st.Error = "failed", p.Release+" の helm のリリースの状態が "+rels[i].Status+" です"
+				}
+			}
+		}
 		if j != nil && jc.addon == a.ID {
 			st.State = jc.state
 			st.Error = jc.err
@@ -564,21 +761,36 @@ func (m *Manager) Install(ctx context.Context, cluster, id string) error {
 			return err
 		}
 		defer os.RemoveAll(dir)
-		values := filepath.Join(dir, "values.yaml")
-		if err := os.WriteFile(values, []byte(a.Values(t.Env)), 0o600); err != nil {
-			return err
-		}
 		if a.crds != nil {
 			if err := m.applyCRDs(ctx, t, a, dir); err != nil {
 				return err
 			}
 		}
-		args := append([]string{"upgrade", "--install", a.Release}, a.chartArgs(a.Chart)...)
-		args = append(args, "--namespace", a.Namespace, "--create-namespace", "--values", values,
-			"--wait", "--timeout", m.timeout().String())
-		out, err := m.helm(ctx, string(t.Kubeconfig), args...)
-		if err != nil {
-			return fmt.Errorf("helm upgrade --install: %w: %s", err, lastLines(out, 5))
+		for _, r := range a.releases() {
+			values := filepath.Join(dir, r.Release+".yaml")
+			v := ""
+			if r.values != nil {
+				v = r.values(t.Env)
+			}
+			if err := os.WriteFile(values, []byte(v), 0o600); err != nil {
+				return err
+			}
+			repo := r.Repo
+			if repo == "" {
+				repo = a.Repo
+			}
+			args := append([]string{"upgrade", "--install", r.Release}, chartArgs(repo, r.Chart)...)
+			args = append(args, "--namespace", a.Namespace, "--create-namespace", "--values", values,
+				"--wait", "--timeout", m.timeout().String())
+			out, err := m.helm(ctx, string(t.Kubeconfig), args...)
+			if err != nil {
+				return fmt.Errorf("helm upgrade --install %s: %w: %s", r.Release, err, lastLines(out, 5))
+			}
+		}
+		if a.manifests != nil {
+			if err := t.Kube.Apply(ctx, a.manifests(t.Env)); err != nil {
+				return fmt.Errorf("%s のマニフェスト: %w", a.Name, err)
+			}
 		}
 		return nil
 	})
@@ -617,10 +829,13 @@ func (m *Manager) Uninstall(ctx context.Context, cluster, id string) error {
 	return m.start(cluster, id, "uninstalling", func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, m.timeout()+5*time.Minute)
 		defer cancel()
-		out, err := m.helm(ctx, string(t.Kubeconfig), "uninstall", a.Release, "--namespace", a.Namespace,
-			"--ignore-not-found", "--wait", "--timeout", m.timeout().String())
-		if err != nil {
-			return fmt.Errorf("helm uninstall: %w: %s", err, lastLines(out, 5))
+		rels := a.releases()
+		for i := len(rels) - 1; i >= 0; i-- {
+			out, err := m.helm(ctx, string(t.Kubeconfig), "uninstall", rels[i].Release, "--namespace", a.Namespace,
+				"--ignore-not-found", "--wait", "--timeout", m.timeout().String())
+			if err != nil {
+				return fmt.Errorf("helm uninstall %s: %w: %s", rels[i].Release, err, lastLines(out, 5))
+			}
 		}
 		if a.Namespace != "kube-system" {
 			// helm の外でアドオンが作った webhook の設定 (Kyverno の cleanup-controller のものなど) は残り、

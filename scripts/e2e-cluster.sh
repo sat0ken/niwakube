@@ -858,6 +858,90 @@ YAML
         k delete validatingpolicy.policies.kyverno.io/e2e-require-team >/dev/null
         echo "    ポリシーでの拒否: OK"
         ;;
+      loki)
+        # Alloy が集めた kube-system の Pod のログを、API サーバー経由で Loki に問い合わせる
+        q='/api/v1/namespaces/logging/services/loki:3100/proxy/loki/api/v1/query_range?query=%7Bnamespace%3D%22kube-system%22%7D&limit=5&since=15m'
+        n=0
+        for _ in $(seq 1 36); do
+          n=$(k get --raw "$q" 2>/dev/null | jq '[.data.result[].values | length] | add // 0') || n=0
+          (( n > 0 )) && break
+          sleep 5
+        done
+        (( n > 0 )) || { k -n logging logs deploy/alloy --tail=30 || true; die "Loki に kube-system のログが入りません"; }
+        echo "    Loki の kube-system のログ: $n 行: OK"
+        # kube-prometheus-stack の Grafana に、データソース Loki が足される
+        gst=$(addon kube-prometheus-stack)
+        gurl=$(jq -r '.url // ""' <<<"$gst")
+        if [[ $(jq -r .state <<<"$gst") == installed && -n $gurl ]]; then
+          pass=$(k -n monitoring get secret grafana -o jsonpath='{.data.admin-password}' | base64 -d)
+          ok=""
+          for _ in $(seq 1 24); do
+            curl -fsS --max-time 10 -u "admin:$pass" "$gurl/api/datasources/uid/loki" 2>/dev/null | grep -q '"type":"loki"' && { ok=1; break; }
+            sleep 5
+          done
+          [[ -n $ok ]] || die "Grafana ($gurl) にデータソース Loki が足されません"
+          echo "    Grafana のデータソース Loki: OK"
+        fi
+        ;;
+      istio-ambient)
+        # ambient の Namespace の Pod は ztunnel を通り、mTLS (SPIFFE の ID) で通信する
+        k create namespace ambient-e2e >/dev/null
+        k label namespace ambient-e2e istio.io/dataplane-mode=ambient >/dev/null
+        k -n ambient-e2e apply -f - >/dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: server
+spec:
+  selector:
+    matchLabels: {app: server}
+  template:
+    metadata:
+      labels: {app: server}
+    spec:
+      containers:
+        - name: httpd
+          image: $BUSYBOX_IMAGE
+          command: ["sh", "-c", "mkdir -p /www && echo e2e-ambient > /www/index.html && exec httpd -f -p 8080 -h /www"]
+          ports: [{containerPort: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: server
+spec:
+  selector: {app: server}
+  ports: [{port: 8080}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+spec:
+  containers:
+    - name: client
+      image: $BUSYBOX_IMAGE
+      command: ["sleep", "3600"]
+YAML
+        k -n ambient-e2e rollout status deployment/server --timeout=180s >/dev/null || die "ambient の Namespace の Pod が動きません"
+        k -n ambient-e2e wait --for=condition=Ready pod/client --timeout=180s >/dev/null || die "ambient の Namespace の Pod が動きません"
+        red=$(k -n ambient-e2e get pod client -o jsonpath='{.metadata.annotations.ambient\.istio\.io/redirection}')
+        [[ $red == enabled ]] || die "Pod が ambient のメッシュに入っていません (ambient.istio.io/redirection=$red)"
+        ok=""
+        for _ in $(seq 1 24); do
+          k -n ambient-e2e exec client -- wget -qO- -T 5 http://server:8080/ 2>/dev/null | grep -q e2e-ambient && { ok=1; break; }
+          sleep 5
+        done
+        [[ -n $ok ]] || die "ambient の Namespace の Pod どうしで通信できません"
+        ok=""
+        for _ in $(seq 1 12); do
+          k -n istio-system logs -l app=ztunnel --tail=-1 2>/dev/null | grep -q 'spiffe://cluster.local/ns/ambient-e2e/sa/default' && { ok=1; break; }
+          sleep 5
+        done
+        [[ -n $ok ]] || { k -n istio-system logs -l app=ztunnel --tail=20 || true; die "ztunnel のログに mTLS の ID がありません"; }
+        k delete namespace ambient-e2e --wait=false >/dev/null
+        echo "    ztunnel を通った mTLS の通信 (spiffe://cluster.local/ns/ambient-e2e/sa/default): OK"
+        ;;
       external-secrets)
         # fake のプロバイダーの値が Secret に同期されることを確かめる (webhook の準備ができるまで apply をくり返す)
         ok=""
@@ -921,6 +1005,13 @@ YAML
   if [[ $ns != kube-system ]]; then
     for _ in $(seq 1 60); do k get namespace "$ns" >/dev/null 2>&1 || break; sleep 5; done
     k get namespace "$ns" >/dev/null 2>&1 && die "$id: Namespace $ns が消えません"
+  fi
+  if [[ $id == istio-ambient ]]; then
+    # istio-cni の設定が CNI の設定から外れていて、新しい Pod が動く
+    k run after-istio --image="$BUSYBOX_IMAGE" --restart=Never -- sleep 60 >/dev/null
+    k wait --for=condition=Ready pod/after-istio --timeout=180s >/dev/null || { k describe pod after-istio | tail -20; die "Istio を外したあとに Pod が動きません"; }
+    k delete pod after-istio --wait=false >/dev/null
+    echo "    外したあとに Pod が動く: OK"
   fi
   if [[ $id == kyverno ]]; then
     # webhook が消えていて、API サーバーへの書き込みが止まらない
