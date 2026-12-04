@@ -553,6 +553,9 @@ func (s *Service) ListCluster(ctx context.Context, cluster string) ([]*Machine, 
 	return out, nil
 }
 
+// DefaultSSHKeys はすべての VM に入れる鍵 (niwakube 自身の鍵など) を返す。
+func (s *Service) DefaultSSHKeys() []string { return append([]string{}, s.cfg.DefaultSSHKeys...) }
+
 // ResolveBackend はバックエンド名 (空なら既定) を解決し、その能力を返す。
 func (s *Service) ResolveBackend(name string) (string, backend.Capabilities, error) {
 	if name == "" {

@@ -722,6 +722,100 @@ async function viewCluster(name) {
   loadSerial(serialState.machine);
 }
 
+// ---------- 画面: Kubernetes The Hard Way ----------
+
+const KTHW_JA = "https://github.com/inductor/kubernetes-the-hard-way";
+
+function kthwPhaseBadge(phase) {
+  const cls = { running: "ok", stopped: "", degraded: "warn" }[phase] ?? "warn";
+  const label = { running: "実行中", stopped: "停止", degraded: "異常" }[phase] ?? phase;
+  return html`<span class="badge ${cls}">${label}</span>`;
+}
+
+async function viewKTHW() {
+  setNav("kthw");
+  const st = await api("GET", "/api/kthw");
+  const env = st.env;
+  const intro = html`<p><a href="${st.repoURL}" target="_blank" rel="noopener">Kubernetes The Hard Way</a> (Kelsey Hightower) を、
+    niwakube の VM で進めます。資料が求める 4 台 (jumpbox / server / node-0 / node-1) を、資料の Debian 12 ではなく最新の Debian 13 (trixie) で作ります。</p>
+    <ul class="hint">
+      <li>niwakube が済ませること: 4 台の用意 (01)、4 台への root の SSH、jumpbox の root の鍵の配布、ホスト名 (server.kubernetes.local など)、
+        jumpbox の <code>/root/machines.txt</code>。03 の「Enable root SSH Access」と「Generate and Distribute SSH Keys」は飛ばせます</li>
+      <li>02 で <code>git clone</code> したら、<code>cp ~/machines.txt kubernetes-the-hard-way/</code> で machines.txt を作業ディレクトリに置きます</li>
+      <li>資料は英語です。日本語訳 (<a href="${KTHW_JA}" target="_blank" rel="noopener">inductor/kubernetes-the-hard-way</a>) は
+        Kubernetes 1.21・GCP の旧版なので、手順は原典に合わせ、考え方の参考にしてください</li>
+    </ul>`;
+  if (!env) {
+    current.live = false;
+    app.innerHTML = html`
+      <h1>Kubernetes The Hard Way</h1>
+      <div class="card">${intro}</div>
+      <div class="card">
+        <h2>4 台を作る</h2>
+        ${st.available
+          ? html`<p class="hint">jumpbox (1 vCPU · 1 GiB · 10 GiB) と server・node-0・node-1 (2 vCPU · 2 GiB · 20 GiB) を作ります。起動して SSH できるまで 1〜2 分かかります。</p>
+            <div class="actions"><button class="primary" id="kthw-create">作成する</button></div>`
+          : html`<div class="card error">${st.reason}</div>`}
+      </div>`;
+    const btn = document.getElementById("kthw-create");
+    if (btn) btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "作成中…";
+      try {
+        await api("POST", "/api/kthw");
+        toast("4 台を作りました。SSH できるまで 1〜2 分かかります");
+        current.live = true;
+        render();
+      } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "作成する"; }
+    });
+    return;
+  }
+  current.live = true;
+  const rows = env.hosts.map((h) => html`<tr>
+    <td>${h.machine ? html`<a href="#/vms/${encodeURIComponent(h.machine.name)}">${h.name}</a>` : h.name}</td>
+    <td>${h.machine ? stateBadge(h.machine.status.state) : stateBadge("not-found")}</td>
+    <td><code>${h.fqdn}</code></td><td><code>${h.ip || "-"}</code></td><td>${h.podSubnet ? html`<code>${h.podSubnet}</code>` : ""}</td>
+    <td class="num">${h.machine ? h.machine.cpus : ""}</td><td class="num">${h.machine ? `${gib(h.machine.memoryMiB)} GiB` : ""}</td>
+  </tr>`);
+  app.innerHTML = html`
+    <h1>Kubernetes The Hard Way ${kthwPhaseBadge(env.phase)}</h1>
+    <div class="card">${intro}</div>
+    <div class="card">
+      <h2>4 台</h2>
+      ${env.message ? html`<p class="hint">${env.message}</p>` : ""}
+      <div class="table-wrap"><table>
+        <thead><tr><th>名前</th><th>状態</th><th>FQDN</th><th>IP</th><th>Pod のサブネット</th><th class="num">vCPU</th><th class="num">メモリ</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>
+      <div class="actions spaced-top">
+        <button data-kthw-act="start">起動</button>
+        <button data-kthw-act="stop">停止</button>
+        <button class="danger" data-kthw-act="delete">削除</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>jumpbox に入る</h2>
+      <p>ミニPC から root で入ります (資料の <code>ssh root@jumpbox</code>):</p>
+      ${env.ssh ? html`<pre class="log">${env.ssh}</pre>` : html`<div class="empty">jumpbox がありません</div>`}
+      <p class="spaced-top">jumpbox の <code>/root/machines.txt</code> (資料の machine database):</p>
+      <pre class="log">${env.machinesTxt}</pre>
+    </div>`;
+  app.querySelectorAll("[data-kthw-act]").forEach((b) => b.addEventListener("click", async () => {
+    const act = b.dataset.kthwAct;
+    if (act === "delete" && !confirm("Kubernetes The Hard Way の 4 台を削除します。VM の中身はすべて消えます。よろしいですか?")) return;
+    b.disabled = true;
+    try {
+      if (act === "delete") {
+        await api("DELETE", "/api/kthw");
+        toast("4 台を削除しました");
+      } else {
+        await api("POST", `/api/kthw/${act}`);
+        toast(act === "start" ? "4 台を起動しました" : "4 台を止めました");
+      }
+    } catch (err) { toast(err.message, true); }
+    render();
+  }));
+}
+
 // ---------- 画面: VM ----------
 
 async function viewVMs() {
@@ -1632,6 +1726,7 @@ function route() {
   if (parts[0] === "practice" && parts[1]) return { view: () => viewProblem(parts[1]), live: false };
   if (parts[0] === "practice") return { view: viewPractice, live: false };
   if (parts[0] === "handson") return { view: viewHandsonHome, live: true };
+  if (parts[0] === "kthw") return { view: viewKTHW, live: true };
   if (parts[0] === "vms" && parts[1]) return { view: () => viewVM(parts[1]), live: true, serial: true };
   if (parts[0] === "vms") return { view: viewVMs, live: true };
   if (parts[0] === "resources") return { view: viewResources, live: false };
