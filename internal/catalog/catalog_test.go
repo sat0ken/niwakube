@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -305,5 +307,26 @@ func TestNoHelm(t *testing.T) {
 	}
 	if sts[0].Available || !strings.Contains(sts[0].Reason, "helm") {
 		t.Errorf("status without helm: %+v", sts[0])
+	}
+}
+
+// helm template の出力には、OCI の chart を取ったときの stderr ("Pulled: ...") を混ぜない
+func TestHelmStdoutSplitsStderr(t *testing.T) {
+	dir := t.TempDir()
+	helm := filepath.Join(dir, "helm")
+	script := "#!/bin/sh\necho 'Pulled: docker.io/envoyproxy/gateway-crds-helm:v1.9.1' >&2\necho 'Digest: sha256:00' >&2\necho 'kind: CustomResourceDefinition'\n"
+	if err := os.WriteFile(helm, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{Helm: helm, Dir: dir}
+	out, errOut, err := m.helmStdout(context.Background(), "kubeconfig", "template", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != "kind: CustomResourceDefinition\n" || !strings.Contains(string(errOut), "Pulled:") {
+		t.Errorf("stdout %q stderr %q", out, errOut)
+	}
+	if out, _ := m.helm(context.Background(), "kubeconfig", "upgrade"); !strings.Contains(string(out), "Pulled:") || !strings.Contains(string(out), "kind:") {
+		t.Errorf("combined output: %q", out)
 	}
 }

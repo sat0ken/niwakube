@@ -8,6 +8,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -337,21 +338,34 @@ func NewManager(ctx context.Context, dir string, connect func(ctx context.Contex
 	return m
 }
 
+// helm は helm を動かし、stdout と stderr をまとめて返す (エラーの理由に使う)。
 func (m *Manager) helm(ctx context.Context, kubeconfig string, args ...string) ([]byte, error) {
+	out, _, err := m.helmSplit(ctx, kubeconfig, true, args...)
+	return out, err
+}
+
+// helmStdout は helm を動かし、stdout と stderr を分けて返す (helm template の出力に、
+// OCI の chart を取ったときの "Pulled: ..." などの stderr を混ぜない)。
+func (m *Manager) helmStdout(ctx context.Context, kubeconfig string, args ...string) (stdout, stderr []byte, err error) {
+	return m.helmSplit(ctx, kubeconfig, false, args...)
+}
+
+func (m *Manager) helmSplit(ctx context.Context, kubeconfig string, combined bool, args ...string) ([]byte, []byte, error) {
 	if m.run != nil {
-		return m.run(ctx, kubeconfig, args...)
+		out, err := m.run(ctx, kubeconfig, args...)
+		return out, nil, err
 	}
 	if m.Helm == "" {
-		return nil, ErrNoHelm
+		return nil, nil, ErrNoHelm
 	}
 	dir, err := os.MkdirTemp(m.Dir, "kubeconfig-")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer os.RemoveAll(dir)
 	kc := filepath.Join(dir, "config")
 	if err := os.WriteFile(kc, []byte(kubeconfig), 0o600); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cmd := exec.CommandContext(ctx, m.Helm, append(args, "--kubeconfig", kc)...)
 	cmd.Dir = dir
@@ -368,7 +382,14 @@ func (m *Manager) helm(ctx context.Context, kubeconfig string, args ...string) (
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
 	}
-	return cmd.CombinedOutput()
+	if combined {
+		out, err := cmd.CombinedOutput()
+		return out, nil, err
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	return stdout.Bytes(), stderr.Bytes(), err
 }
 
 // release は helm list -o json の 1 行。
@@ -568,9 +589,9 @@ func (m *Manager) applyCRDs(ctx context.Context, t *Target, a *Addon, dir string
 		return err
 	}
 	args := append([]string{"template", a.Release + "-crds"}, a.chartArgs(a.crds.Chart)...)
-	out, err := m.helm(ctx, string(t.Kubeconfig), append(args, "--values", values)...)
+	out, errOut, err := m.helmStdout(ctx, string(t.Kubeconfig), append(args, "--values", values)...)
 	if err != nil {
-		return fmt.Errorf("helm template %s: %w: %s", a.crds.Chart, err, lastLines(out, 5))
+		return fmt.Errorf("helm template %s: %w: %s", a.crds.Chart, err, lastLines(append(out, errOut...), 5))
 	}
 	if err := t.Kube.Apply(ctx, string(out)); err != nil {
 		return fmt.Errorf("%s の CRD: %w", a.Name, err)
