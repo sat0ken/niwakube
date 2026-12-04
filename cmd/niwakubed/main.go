@@ -39,6 +39,7 @@ import (
 	"github.com/sat0ken/niwakube/internal/nodeexec"
 	"github.com/sat0ken/niwakube/internal/practice"
 	"github.com/sat0ken/niwakube/internal/regcache"
+	"github.com/sat0ken/niwakube/internal/selfupdate"
 	"github.com/sat0ken/niwakube/internal/store"
 	"github.com/sat0ken/niwakube/internal/sys"
 	"github.com/sat0ken/niwakube/internal/terminal"
@@ -119,6 +120,10 @@ func run() error {
 		regMaxGiB   = flag.Int("registry-cache-max-gib", 30, "イメージのキャッシュの上限 (GiB)。超えたら使われていない順に消す。0 なら上限なし")
 		regMaxAge   = flag.Duration("registry-cache-max-age", 30*24*time.Hour, "これより長く使われていないイメージのキャッシュは消す。0 なら消さない")
 		authConfig  = flag.String("auth-config", "/etc/niwakube/auth.json", "ログイン (Google / GitHub) と API トークンの設定。無ければログインなし")
+		updRepo     = flag.String("update-repo", "sat0ken/niwakube", "自己更新で最新のリリースを調べる GitHub のリポジトリ (owner/name)")
+		updAPI      = flag.String("update-api", "https://api.github.com", "自己更新で使う GitHub の API")
+		updUnit     = flag.String("update-unit", "niwakubed.service", "自己更新のあとに再起動する systemd の unit")
+		updCheck    = flag.Bool("update-check", true, "GitHub で新しいリリースを定期的に調べる (Web UI から更新できる)")
 	)
 	flag.Parse()
 	if *showVer {
@@ -334,6 +339,38 @@ func run() error {
 		close(usageDone)
 	}()
 
+	// niwakubed の自己更新。GitHub のリリースを 6 時間ごとに調べ、Web UI から置き換えて再起動できる。
+	// クラスタの操作中・アドオンを入れている間は、再起動で止まってしまうので更新しない
+	var updater *selfupdate.Updater
+	if *updCheck {
+		updater = selfupdate.New(selfupdate.Config{
+			Version: version,
+			Repo:    *updRepo,
+			APIBase: *updAPI,
+			Restart: selfupdate.SystemdRestart(*updUnit),
+			Log:     log,
+			Busy: func(ctx context.Context) string {
+				cs, err := clusters.List(ctx)
+				if err != nil {
+					return "クラスタの状態を読めません: " + err.Error()
+				}
+				for _, c := range cs {
+					if c.Operation != "" && !strings.HasPrefix(c.Operation, "failed:") {
+						return fmt.Sprintf("クラスタ %s を操作中です (%s)", c.Name, c.Operation)
+					}
+					if c.Status.Phase == "provisioning" && c.DesiredState == "running" {
+						return fmt.Sprintf("クラスタ %s を構築中です", c.Name)
+					}
+				}
+				if name := addonCatalog.Busy(); name != "" {
+					return fmt.Sprintf("クラスタ %s にアドオンを入れています (外しています)", name)
+				}
+				return ""
+			},
+		})
+		go updater.Run(ctx)
+	}
+
 	// ホスト再起動後などに、起動しているはずの VM を起動し直す
 	go func() {
 		svc.Reconcile(ctx)
@@ -376,6 +413,7 @@ func run() error {
 			Catalog:      addonCatalog,
 			Auth:         authn,
 			Metrics:      usage,
+			Update:       updater,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

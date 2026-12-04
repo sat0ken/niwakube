@@ -67,6 +67,8 @@ nav { display: flex; gap: 4px; flex-wrap: wrap; }
 nav a { padding: 6px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; }
 nav a.active, nav a:hover { background: var(--code-bg); color: var(--text); }
 .host { margin-left: auto; color: var(--muted); font-size: 13px; }
+.update-badge { text-decoration: none; }
+pre.notes-log { max-height: 260px; margin-top: 6px; }
 .user { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .user[hidden] { display: none; }
 .user button { font-size: 12px; padding: 2px 10px; }

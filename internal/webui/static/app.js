@@ -107,8 +107,10 @@ const isEditing = () => document.activeElement && document.activeElement.closest
 
 async function viewHome() {
   setNav("home");
-  const [host, clusters] = await Promise.all([api("GET", "/api/host"), api("GET", "/api/clusters")]);
+  const [host, clusters, upd] = await Promise.all([api("GET", "/api/host"), api("GET", "/api/clusters"),
+    api("GET", "/api/update").catch(() => null)]); // 自己更新を使っていなければカードを出さない
   document.getElementById("host-name").textContent = `${host.hostname} · ${host.version}`;
+  showUpdateBadge(upd);
   const memUsed = host.memory.totalMiB - host.memory.availableMiB;
   const diskUsed = host.disk.totalGiB - host.disk.freeGiB;
   app.innerHTML = html`
@@ -138,6 +140,7 @@ async function viewHome() {
         <div class="sub">実行中 / 全体</div>
       </div>
     </div>
+    ${upd ? updateCard(upd) : ""}
     <div class="card">
       <h1>クラスタ <a class="button" href="#/clusters/new">クラスタを作る</a></h1>
       ${clusters.length === 0
@@ -193,6 +196,94 @@ async function viewHome() {
     location.href = `/api/kubeconfig?${params}`;
   }));
   syncSelection();
+  if (upd) bindUpdateCard(upd);
+}
+
+// ---------- niwakubed の自己更新 (ダッシュボードのカード) ----------
+
+const UPDATE_STATE = {
+  downloading: "ダウンロードしています",
+  verifying: "確かめています",
+  installing: "置き換えています",
+  restarting: "再起動しています",
+};
+
+// showUpdateBadge は、新しいリリースがあれば上のバーに「更新があります」を出す。
+function showUpdateBadge(upd) {
+  const b = document.getElementById("update-badge");
+  if (!b) return;
+  b.hidden = !(upd && upd.available);
+  if (upd && upd.latest) b.title = `${upd.latest.tag} が出ています`;
+}
+
+function updateCard(u) {
+  const busy = u.state && u.state !== "failed";
+  const fromSource = !/^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(u.current) || /-\d+-g[0-9a-f]+/.test(u.current);
+  return html`<div class="card" id="update-card">
+    <h2>niwakubed のバージョン
+      ${u.available ? html`<span class="badge info">${u.latest.tag} が出ています</span>` : u.latest ? html`<span class="badge ok">最新です</span>` : ""}</h2>
+    <dl class="kv">
+      <dt>今のバージョン</dt><dd><code>${u.current}</code>${fromSource ? html` <span class="hint">(ソースからビルドしたもの)</span>` : ""}</dd>
+      <dt>最新のリリース</dt><dd>${u.latest
+        ? html`<a href="${u.latest.url}" target="_blank" rel="noopener">${u.latest.tag}</a>
+            ${u.latest.publishedAt ? html`<span class="hint">${new Date(u.latest.publishedAt).toLocaleDateString()}</span>` : ""}`
+        : html`<span class="hint">${u.checkError ? `調べられません: ${u.checkError}` : "まだ調べていません"}</span>`}
+        ${u.checkedAt ? html`<span class="hint"> · ${new Date(u.checkedAt).toLocaleString()} に確認</span>` : ""}</dd>
+      ${u.previous ? html`<dt>前のバージョン</dt><dd><code>${u.previous}</code> <span class="hint">(戻せます)</span></dd>` : ""}
+    </dl>
+    ${u.available && u.latest.notes ? html`<details class="spaced-top"><summary class="hint">${u.latest.tag} の変更点</summary><pre class="log notes-log">${u.latest.notes}</pre></details>` : ""}
+    ${busy ? html`<p class="spaced-top"><span class="badge info">${UPDATE_STATE[u.state] || u.state}</span></p>` : ""}
+    ${u.state === "failed" ? html`<p class="error spaced-top">失敗しました: ${u.error}</p>` : ""}
+    ${!u.enabled ? html`<p class="hint spaced-top">${u.reason}</p>` : u.busy ? html`<p class="hint spaced-top">今は更新できません: ${u.busy}</p>` : ""}
+    <div class="actions spaced-top">
+      ${u.available ? html`<button class="primary" data-update="apply" ${!u.enabled || u.busy || busy ? raw("disabled") : ""}>${u.latest.tag} に更新する</button>` : ""}
+      <button data-update="check" ${busy ? raw("disabled") : ""}>今すぐ調べる</button>
+      ${u.previous ? html`<button data-update="rollback" ${!u.enabled || u.busy || busy ? raw("disabled") : ""}>${u.previous} に戻す</button>` : ""}
+    </div>
+    <p class="hint spaced-top">GitHub のリリースからこのミニPC 用のバイナリを取ってきて、SHA256SUMS で確かめてから置き換え、niwakubed を再起動します。
+      VM / コンテナは止まりません。開いているターミナルは切れるので、開き直してください。前のバージョンは残り、いつでも戻せます。</p>
+  </div>`;
+}
+
+function bindUpdateCard(u) {
+  const card = document.getElementById("update-card");
+  if (!card) return;
+  card.querySelectorAll("[data-update]").forEach((b) => b.addEventListener("click", async () => {
+    const act = b.dataset.update;
+    if (act === "apply" && !confirm(`niwakubed を ${u.latest.tag} に更新して再起動します。VM は止まりません。よろしいですか?`)) return;
+    if (act === "rollback" && !confirm(`niwakubed を ${u.previous} に戻して再起動します。よろしいですか?`)) return;
+    b.disabled = true;
+    try {
+      if (act === "check") {
+        const st = await api("POST", "/api/update/check");
+        toast(st.available ? `${st.latest.tag} が出ています` : "最新です");
+        render();
+        return;
+      }
+      await api("POST", act === "apply" ? "/api/update" : "/api/update/rollback");
+      toast(act === "apply" ? "更新を始めました。再起動したら画面を読み直します" : "戻し始めました。再起動したら画面を読み直します");
+      waitForRestart(u.current);
+    } catch (err) { toast(err.message, true); b.disabled = false; }
+  }));
+}
+
+// waitForRestart は、niwakubed のバージョンが変わる (再起動が終わる) まで待ってから画面を読み直す。
+// 失敗したら (state が failed になったら) そのことを出して止める。
+async function waitForRestart(from) {
+  const deadline = Date.now() + 5 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 2000));
+    try {
+      const res = await fetch("/api/host");
+      if (res.ok) {
+        const h = await res.json();
+        if (h.version !== from) { location.reload(); return; }
+      }
+      const u = await fetch("/api/update").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (u && u.state === "failed") { toast(`失敗しました: ${u.error}`, true); render(); return; }
+    } catch { /* 再起動中はつながらない */ }
+  }
+  toast("再起動が終わりません。ミニPC で journalctl -u niwakubed を見てください", true);
 }
 
 // ---------- 画面: クラスタを作る ----------
@@ -1623,5 +1714,6 @@ async function loadUser() {
 loadUser().then((ok) => {
   if (!ok) return;
   api("GET", "/api/host").then((h) => { document.getElementById("host-name").textContent = `${h.hostname} · ${h.version}`; }).catch(() => {});
+  api("GET", "/api/update").then(showUpdateBadge).catch(() => {});
   render();
 });

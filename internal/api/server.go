@@ -22,6 +22,7 @@ import (
 	"github.com/sat0ken/niwakube/internal/metrics"
 	"github.com/sat0ken/niwakube/internal/practice"
 	"github.com/sat0ken/niwakube/internal/regcache"
+	"github.com/sat0ken/niwakube/internal/selfupdate"
 	"github.com/sat0ken/niwakube/internal/store"
 	"github.com/sat0ken/niwakube/internal/terminal"
 )
@@ -55,6 +56,8 @@ type Options struct {
 	Auth *auth.Authenticator
 	// Metrics はホストとノードのリソースの使用量の履歴。nil なら使えない (501)
 	Metrics *metrics.Collector
+	// Update は niwakubed の自己更新 (GitHub のリリースから)。nil なら使えない (501)
+	Update *selfupdate.Updater
 }
 
 func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts ...Options) *Server {
@@ -74,6 +77,10 @@ func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts
 //	GET    /healthz
 //	GET    /api/host                 ホストの CPU / メモリ / ディスクと、VM に割り当てたリソース
 //	GET    /api/metrics              ホストとノードの使用量の履歴 (?range=1h|6h|24h|7d&cluster=<名前>)
+//	GET    /api/update               niwakubed のバージョンと最新のリリース、更新の進み具合
+//	POST   /api/update               最新のリリースに更新して再起動する (202)
+//	POST   /api/update/check         最新のリリースを調べ直す
+//	POST   /api/update/rollback      前のバージョンに戻して再起動する (202)
 //	GET    /api/backends
 //	GET    /api/vms
 //	POST   /api/vms
@@ -127,6 +134,10 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/host", s.hostInfo)
 	mux.HandleFunc("GET /api/metrics", s.metricsHistory)
+	mux.HandleFunc("GET /api/update", s.updateStatus)
+	mux.HandleFunc("POST /api/update", s.applyUpdate)
+	mux.HandleFunc("POST /api/update/check", s.checkUpdate)
+	mux.HandleFunc("POST /api/update/rollback", s.rollbackUpdate)
 	mux.HandleFunc("GET /api/backends", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, s.svc.Backends())
 	})
