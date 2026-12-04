@@ -299,6 +299,8 @@ type Kube interface {
 	Apply(ctx context.Context, manifest string) error
 	Get(ctx context.Context, apiVersion, kind, ns, name string) (map[string]any, error)
 	DeleteNamespace(ctx context.Context, name string) error
+	// DeleteWebhooksFor は Namespace の Service を呼ぶ webhook の設定を消し、消したものの名前を返す
+	DeleteWebhooksFor(ctx context.Context, ns string) ([]string, error)
 }
 
 // Manager はアドオンを入れる・外す。入れる・外すのは時間がかかるので、裏で動かして状態を覚えておく。
@@ -599,7 +601,7 @@ func (m *Manager) applyCRDs(ctx context.Context, t *Target, a *Addon, dir string
 	return nil
 }
 
-// Uninstall はアドオンを外す (helm uninstall のあと、kube-system 以外なら Namespace も消す)。裏で動かし、すぐに返る。
+// Uninstall はアドオンを外す (helm uninstall のあと、kube-system 以外なら、その Namespace を呼ぶ webhook の設定と Namespace も消す)。裏で動かし、すぐに返る。
 func (m *Manager) Uninstall(ctx context.Context, cluster, id string) error {
 	a, err := Get(id)
 	if err != nil {
@@ -621,6 +623,11 @@ func (m *Manager) Uninstall(ctx context.Context, cluster, id string) error {
 			return fmt.Errorf("helm uninstall: %w: %s", err, lastLines(out, 5))
 		}
 		if a.Namespace != "kube-system" {
+			// helm の外でアドオンが作った webhook の設定 (Kyverno の cleanup-controller のものなど) は残り、
+			// もう無い Service を呼び続けるので消す
+			if _, err := t.Kube.DeleteWebhooksFor(ctx, a.Namespace); err != nil {
+				return fmt.Errorf("webhooks for %s: %w", a.Namespace, err)
+			}
 			if err := t.Kube.DeleteNamespace(ctx, a.Namespace); err != nil {
 				return fmt.Errorf("delete namespace %s: %w", a.Namespace, err)
 			}

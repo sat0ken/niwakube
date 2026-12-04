@@ -15,10 +15,11 @@ import (
 )
 
 type fakeKube struct {
-	mu      sync.Mutex
-	applied []string
-	deleted []string
-	objs    map[string]map[string]any
+	mu       sync.Mutex
+	applied  []string
+	deleted  []string
+	webhooks []string // DeleteWebhooksFor の Namespace
+	objs     map[string]map[string]any
 }
 
 func (f *fakeKube) Apply(_ context.Context, m string) error {
@@ -30,6 +31,13 @@ func (f *fakeKube) Apply(_ context.Context, m string) error {
 
 func (f *fakeKube) Get(_ context.Context, _, kind, ns, name string) (map[string]any, error) {
 	return f.objs[kind+"/"+ns+"/"+name], nil
+}
+
+func (f *fakeKube) DeleteWebhooksFor(_ context.Context, ns string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.webhooks = append(f.webhooks, ns)
+	return nil, nil
 }
 
 func (f *fakeKube) DeleteNamespace(_ context.Context, name string) error {
@@ -226,6 +234,10 @@ func TestInstallAndUninstall(t *testing.T) {
 	wait(t, m, "demo")
 	if strings.Join(k.deleted, ",") != "argocd" {
 		t.Errorf("deleted namespaces: %v", k.deleted)
+	}
+	// 残った webhook の設定を片付けるのも、kube-system 以外だけ
+	if strings.Join(k.webhooks, ",") != "argocd" {
+		t.Errorf("webhook cleanup: %v", k.webhooks)
 	}
 
 	// 失敗したら理由を覚えておき、次の操作はできる
