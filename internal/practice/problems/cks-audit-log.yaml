@@ -1,0 +1,235 @@
+id: cks-audit-log
+exam: CKS
+domain: 監視、ログ、ランタイムセキュリティ
+title: API サーバーの監査ログを有効にする
+weight: 8
+requires: kubeadm
+namespaces: [audit-demo]
+setup: |
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: audit-demo
+  ---
+  apiVersion: v1
+  kind: Secret
+  metadata:
+    name: db
+    namespace: audit-demo
+  stringData:
+    password: s3cr3t
+  ---
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: app-config
+    namespace: audit-demo
+  data:
+    mode: production
+nodeSetup:
+  # 前回の解答を消す: 監査の起動オプションとボリュームを外し、ポリシーとログを消す
+  - node: cp
+    run: |
+      set -e
+      K="sudo kubectl --kubeconfig /etc/kubernetes/admin.conf"
+      CRI="sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock"
+      M=/etc/kubernetes/manifests/kube-apiserver.yaml
+      if sudo grep -q -- '--audit-' "$M"; then
+        old=$($CRI ps -q --name '^kube-apiserver$' | head -n 1)
+        sudo python3 - "$M" <<'PY'
+      import os, sys, yaml
+      p = sys.argv[1]
+      m = yaml.safe_load(open(p))
+      spec = m["spec"]
+      c = spec["containers"][0]
+      c["command"] = [a for a in c["command"] if not a.startswith("--audit-")]
+      audit = lambda path: path.startswith("/etc/kubernetes/audit") or path.startswith("/var/log/kubernetes/audit")
+      names = {v["name"] for v in spec.get("volumes", []) if audit(v.get("hostPath", {}).get("path", ""))}
+      names |= {v["name"] for v in c.get("volumeMounts", []) if audit(v.get("mountPath", ""))}
+      spec["volumes"] = [v for v in spec.get("volumes", []) if v["name"] not in names]
+      c["volumeMounts"] = [v for v in c.get("volumeMounts", []) if v["name"] not in names]
+      tmp = "/etc/kubernetes/kube-apiserver.yaml.niwakube"
+      open(tmp, "w").write(yaml.safe_dump(m, default_flow_style=False))
+      os.replace(tmp, p)
+      PY
+        for i in $(seq 1 120); do
+          new=$($CRI ps -q --name '^kube-apiserver$' | head -n 1)
+          [ -n "$new" ] && [ "$new" != "$old" ] && break
+          sleep 2
+        done
+      fi
+      ok=0
+      for i in $(seq 1 150); do
+        if $K get --raw /readyz >/dev/null 2>&1; then ok=$((ok + 1)); else ok=0; fi
+        [ "$ok" -ge 5 ] && break
+        sleep 2
+      done
+      [ "$ok" -ge 5 ]
+      sudo rm -rf /etc/kubernetes/audit /var/log/kubernetes/audit
+task: |
+  API サーバーの監査ログ (audit log) を有効にしてください。CP のノードには ssh cp で入れます。
+
+  1. 監査ポリシーを CP の /etc/kubernetes/audit/policy.yaml に作る。上から順に:
+     - Secret (どの Namespace でも) は Metadata レベルで記録する (中身は記録しない)
+     - Namespace audit-demo の ConfigMap は RequestResponse レベルで記録する
+     - それ以外は記録しない (None)
+  2. kube-apiserver の起動オプションで、ポリシーを読み、ログを /var/log/kubernetes/audit/audit.log に書く。
+     古いログは 7 日 (--audit-log-maxage) まで、2 個 (--audit-log-maxbackup) まで残す
+  3. kube-apiserver が動き続けること
+
+  採点では Secret audit-demo/db と ConfigMap audit-demo/app-config を読み、ログに残ったかを確かめます。
+checks:
+  - description: ポリシーとログの場所を起動オプションで指定している
+    node: cp
+    run: |
+      M=/etc/kubernetes/manifests/kube-apiserver.yaml
+      sudo grep -q -- '--audit-policy-file=/etc/kubernetes/audit/policy.yaml' "$M" &&
+        sudo grep -q -- '--audit-log-path=/var/log/kubernetes/audit/audit.log' "$M"
+  - description: 古いログを残す日数と数を指定している
+    node: cp
+    run: |
+      M=/etc/kubernetes/manifests/kube-apiserver.yaml
+      sudo grep -q -- '--audit-log-maxage=7$' "$M" && sudo grep -q -- '--audit-log-maxbackup=2$' "$M"
+  - description: kube-apiserver が Ready
+    apiVersion: v1
+    kind: Pod
+    namespace: kube-system
+    name: 'kube-apiserver-{{cp}}'
+    jsonpath: '{.status.conditions[?(@.type=="Ready")].status}'
+    equals: "True"
+  - description: Secret を読むと Metadata で記録される (中身は記録されない)
+    node: cp
+    run: |
+      L=/var/log/kubernetes/audit/audit.log
+      sudo kubectl --kubeconfig /etc/kubernetes/admin.conf -n audit-demo get secret db -o name >/dev/null || exit 1
+      sleep 3
+      sudo grep -h '"resource":"secrets"' "$L" | grep '"namespace":"audit-demo"' | grep -q '"level":"Metadata"' || exit 1
+      ! sudo grep -h '"resource":"secrets"' "$L" | grep -q '"level":"Request'
+  - description: audit-demo の ConfigMap を読むと RequestResponse で記録される
+    node: cp
+    run: |
+      L=/var/log/kubernetes/audit/audit.log
+      sudo kubectl --kubeconfig /etc/kubernetes/admin.conf -n audit-demo get configmap app-config -o name >/dev/null || exit 1
+      sleep 3
+      sudo grep -h '"resource":"configmaps"' "$L" | grep '"namespace":"audit-demo"' | grep -q '"level":"RequestResponse"'
+  - description: それ以外は記録しない (Pod の一覧が記録されない)
+    node: cp
+    run: |
+      L=/var/log/kubernetes/audit/audit.log
+      sudo kubectl --kubeconfig /etc/kubernetes/admin.conf -n audit-demo get pods -o name >/dev/null || exit 1
+      sleep 3
+      sudo test -s "$L" && ! sudo grep -q '"resource":"pods"' "$L"
+hint: |
+  監査ポリシーは audit.k8s.io/v1 の Policy です。rules は上から順に見て、最初に当たったものが使われます。
+  kube-apiserver は static Pod なので、/etc/kubernetes/manifests/kube-apiserver.yaml を直すと kubelet が作り直します。
+  コンテナの中からポリシーとログの場所が見えるよう、hostPath のボリュームを足して volumeMounts でマウントします。
+  kube-apiserver が起動しないときは、sudo crictl ps -a と sudo crictl logs <コンテナ ID>、/var/log/pods/ を見ます。
+solution: |
+  ssh cp
+  sudo mkdir -p /etc/kubernetes/audit
+  sudo vi /etc/kubernetes/audit/policy.yaml
+
+    apiVersion: audit.k8s.io/v1
+    kind: Policy
+    omitStages: ["RequestReceived"]
+    rules:
+      - level: Metadata
+        resources:
+          - group: ""
+            resources: ["secrets"]
+      - level: RequestResponse
+        namespaces: ["audit-demo"]
+        resources:
+          - group: ""
+            resources: ["configmaps"]
+      - level: None
+
+  マニフェストを直す前に、念のため /etc/kubernetes/manifests の外にコピーを取っておきます
+  (manifests の中に置くと、それも static Pod として動いてしまいます)。
+  sudo cp /etc/kubernetes/manifests/kube-apiserver.yaml ~/kube-apiserver.yaml.bak
+  sudo vi /etc/kubernetes/manifests/kube-apiserver.yaml
+
+    spec.containers[0].command に足す:
+      - --audit-policy-file=/etc/kubernetes/audit/policy.yaml
+      - --audit-log-path=/var/log/kubernetes/audit/audit.log
+      - --audit-log-maxage=7
+      - --audit-log-maxbackup=2
+    volumeMounts に足す:
+      - mountPath: /etc/kubernetes/audit/policy.yaml
+        name: audit-policy
+        readOnly: true
+      - mountPath: /var/log/kubernetes/audit/
+        name: audit-log
+    volumes に足す:
+      - hostPath:
+          path: /etc/kubernetes/audit/policy.yaml
+          type: File
+        name: audit-policy
+      - hostPath:
+          path: /var/log/kubernetes/audit/
+          type: DirectoryOrCreate
+        name: audit-log
+
+  1〜2 分で kube-apiserver が作り直されます。kubectl get secret -n audit-demo db を実行してから
+  sudo tail /var/log/kubernetes/audit/audit.log で、"level":"Metadata" の記録が増えることを確かめます。
+answerRun:
+  - node: cp
+    run: |
+      set -e
+      K="sudo kubectl --kubeconfig /etc/kubernetes/admin.conf"
+      CRI="sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock"
+      M=/etc/kubernetes/manifests/kube-apiserver.yaml
+      sudo mkdir -p /etc/kubernetes/audit
+      sudo tee /etc/kubernetes/audit/policy.yaml >/dev/null <<'EOF'
+      apiVersion: audit.k8s.io/v1
+      kind: Policy
+      omitStages: ["RequestReceived"]
+      rules:
+        - level: Metadata
+          resources:
+            - group: ""
+              resources: ["secrets"]
+        - level: RequestResponse
+          namespaces: ["audit-demo"]
+          resources:
+            - group: ""
+              resources: ["configmaps"]
+        - level: None
+      EOF
+      old=$($CRI ps -q --name '^kube-apiserver$' | head -n 1)
+      sudo python3 - "$M" <<'PY'
+      import os, sys, yaml
+      p = sys.argv[1]
+      m = yaml.safe_load(open(p))
+      spec = m["spec"]
+      c = spec["containers"][0]
+      c["command"] = [a for a in c["command"] if not a.startswith("--audit-")] + [
+          "--audit-policy-file=/etc/kubernetes/audit/policy.yaml",
+          "--audit-log-path=/var/log/kubernetes/audit/audit.log",
+          "--audit-log-maxage=7",
+          "--audit-log-maxbackup=2",
+      ]
+      c.setdefault("volumeMounts", []).extend([
+          {"name": "audit-policy", "mountPath": "/etc/kubernetes/audit/policy.yaml", "readOnly": True},
+          {"name": "audit-log", "mountPath": "/var/log/kubernetes/audit/"},
+      ])
+      spec.setdefault("volumes", []).extend([
+          {"name": "audit-policy", "hostPath": {"path": "/etc/kubernetes/audit/policy.yaml", "type": "File"}},
+          {"name": "audit-log", "hostPath": {"path": "/var/log/kubernetes/audit/", "type": "DirectoryOrCreate"}},
+      ])
+      tmp = "/etc/kubernetes/kube-apiserver.yaml.niwakube"
+      open(tmp, "w").write(yaml.safe_dump(m, default_flow_style=False))
+      os.replace(tmp, p)
+      PY
+      for i in $(seq 1 120); do
+        new=$($CRI ps -q --name '^kube-apiserver$' | head -n 1)
+        [ -n "$new" ] && [ "$new" != "$old" ] && break
+        sleep 2
+      done
+      ok=0
+      for i in $(seq 1 150); do
+        if $K get --raw /readyz >/dev/null 2>&1; then ok=$((ok + 1)); else ok=0; fi
+        [ "$ok" -ge 5 ] && break
+        sleep 2
+      done
+      [ "$ok" -ge 5 ]

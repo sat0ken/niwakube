@@ -1,0 +1,90 @@
+id: cks-kubelet-hardening
+exam: CKS
+domain: クラスタのセットアップ
+title: ワーカーの kubelet を CIS Benchmark に合わせる
+weight: 7
+requires: kubeadm
+nodeSetup:
+  # ワーカーの kubelet で、匿名のアクセスを許し、認可を AlwaysAllow にし、認証の無いポート 10255 を開ける
+  - node: worker
+    run: |
+      set -e
+      C=/var/lib/kubelet/config.yaml
+      sudo sed -i -e '/^  anonymous:/,/enabled:/ s/enabled: false/enabled: true/' -e 's/^  mode: Webhook$/  mode: AlwaysAllow/' "$C"
+      sudo sed -i '/^readOnlyPort: /d' "$C"
+      echo 'readOnlyPort: 10255' | sudo tee -a "$C" >/dev/null
+      sudo systemctl restart kubelet
+      for i in $(seq 1 60); do
+        curl -s -m 3 http://127.0.0.1:10255/healthz >/dev/null 2>&1 && break
+        sleep 2
+      done
+cleanup:
+  - node: worker
+    run: |
+      C=/var/lib/kubelet/config.yaml
+      if sudo test -f "$C"; then
+        before=$(sudo sha256sum "$C")
+        sudo sed -i -e '/^  anonymous:/,/enabled:/ s/enabled: true/enabled: false/' -e 's/^  mode: AlwaysAllow$/  mode: Webhook/' -e '/^readOnlyPort: 10255$/d' "$C"
+        [ "$before" = "$(sudo sha256sum "$C")" ] || sudo systemctl restart kubelet
+      fi
+      true
+task: |
+  kube-bench (CIS Kubernetes Benchmark) で、ワーカーの kubelet に次の指摘が出ました。ワーカーには ssh worker で入れます。
+
+  - 匿名のリクエストを受け付けている (--anonymous-auth / authentication.anonymous.enabled)
+  - 認可が AlwaysAllow になっている (--authorization-mode / authorization.mode)
+  - 認証の無い読み取り専用のポートが開いている (--read-only-port / readOnlyPort)
+
+  ワーカーの kubelet の設定ファイル /var/lib/kubelet/config.yaml を直し、
+  匿名のリクエストは拒否 (401)、認可は API サーバーに問い合わせる (Webhook)、読み取り専用のポートは閉じる (0) ようにしてください。
+  ワーカーは Ready のままにしてください。
+checks:
+  - description: 匿名で kubelet の API (10250) を叩くと 401
+    node: worker
+    run: |
+      [ "$(curl -sk -m 5 -o /dev/null -w '%{http_code}' https://127.0.0.1:10250/pods)" = 401 ]
+  - description: kubelet の認可が Webhook
+    node: worker
+    run: |
+      sudo grep -q '^  mode: Webhook$' /var/lib/kubelet/config.yaml
+  - description: 読み取り専用のポート 10255 が閉じている
+    node: worker
+    run: |
+      ! curl -s -m 3 http://127.0.0.1:10255/healthz >/dev/null 2>&1
+  - description: ワーカーが Ready
+    apiVersion: v1
+    kind: Node
+    name: '{{worker}}'
+    jsonpath: '{.status.conditions[?(@.type=="Ready")].status}'
+    equals: "True"
+hint: |
+  kubeadm のノードでは、kubelet の設定は起動オプションではなく /var/lib/kubelet/config.yaml (KubeletConfiguration) にあります。
+  authentication.anonymous.enabled、authorization.mode、readOnlyPort を見ます。
+  直したら sudo systemctl restart kubelet で読み直させます。
+  今の状態は curl -sk https://127.0.0.1:10250/pods や curl http://127.0.0.1:10255/pods で確かめられます。
+solution: |
+  ssh worker
+  curl -sk https://127.0.0.1:10250/pods | head -c 200    → 認証なしで Pod の一覧が読めてしまう
+  sudo vi /var/lib/kubelet/config.yaml
+
+    authentication:
+      anonymous:
+        enabled: false          # true → false
+      webhook:
+        enabled: true
+    authorization:
+      mode: Webhook             # AlwaysAllow → Webhook
+    readOnlyPort: 0             # 10255 → 0 (行を消してもよい。既定は 0)
+
+  sudo systemctl restart kubelet
+  curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1:10250/pods   → 401
+
+  Webhook の認可では、kubelet が API サーバーの SubjectAccessReview で権限を問い合わせます。
+  kubectl logs や exec は、API サーバーが自分のクライアント証明書で kubelet につなぐので、そのまま使えます。
+answerRun:
+  - node: worker
+    run: |
+      set -e
+      C=/var/lib/kubelet/config.yaml
+      sudo sed -i -e '/^  anonymous:/,/enabled:/ s/enabled: true/enabled: false/' -e 's/^  mode: AlwaysAllow$/  mode: Webhook/' -e 's/^readOnlyPort: .*/readOnlyPort: 0/' "$C"
+      sudo systemctl restart kubelet

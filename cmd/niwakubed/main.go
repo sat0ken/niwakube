@@ -247,7 +247,7 @@ func run() error {
 		go cache.Run(ctx, time.Hour)
 	}
 
-	// CKA / CKAD の練習問題。問題を出すクラスタには admin の kubeconfig でつなぎ、ノードにはクラスタの鍵で SSH する
+	// CKA / CKAD / CKS の練習問題。問題を出すクラスタには admin の kubeconfig でつなぎ、ノードにはクラスタの鍵で SSH する
 	drills, err := practice.NewService(func(ctx context.Context, name string) (*practice.Target, error) {
 		kc, err := clusters.Kubeconfig(ctx, name)
 		if err != nil {

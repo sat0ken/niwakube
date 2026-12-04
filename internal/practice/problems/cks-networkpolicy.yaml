@@ -1,0 +1,216 @@
+id: cks-networkpolicy
+exam: CKS
+domain: クラスタのセットアップ
+title: 既定で全部拒否し、必要な通信だけ許す
+weight: 7
+namespaces: [shop]
+setup: |
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: shop
+  ---
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: backend
+    namespace: shop
+    labels:
+      app: backend
+  spec:
+    containers:
+      - name: backend
+        image: registry.k8s.io/e2e-test-images/agnhost:2.39
+        args: ["netexec", "--http-port=8080"]
+        ports:
+          - containerPort: 8080
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: backend
+    namespace: shop
+  spec:
+    selector:
+      app: backend
+    ports:
+      - port: 8080
+        targetPort: 8080
+  ---
+  # frontend は backend に届くと Ready になる
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: frontend
+    namespace: shop
+    labels:
+      app: frontend
+  spec:
+    containers:
+      - name: frontend
+        image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+        command: ["sleep", "86400"]
+        readinessProbe:
+          exec:
+            command: ["sh", "-c", "wget -qO- -T 3 http://backend.shop.svc.cluster.local:8080/hostname"]
+          periodSeconds: 5
+          timeoutSeconds: 5
+  ---
+  # other は名前が引けて、かつ backend に届かないと Ready になる
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: other
+    namespace: shop
+    labels:
+      app: other
+  spec:
+    containers:
+      - name: other
+        image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+        command: ["sleep", "86400"]
+        readinessProbe:
+          exec:
+            command: ["sh", "-c", "nslookup backend.shop.svc.cluster.local >/dev/null && ! wget -qO- -T 3 http://backend.shop.svc.cluster.local:8080/hostname"]
+          periodSeconds: 5
+          timeoutSeconds: 8
+task: |
+  Namespace shop には Pod frontend (app=frontend)、backend (app=backend、8080 番で待ち受け)、other (app=other) があり、
+  今はどの Pod からどこへでも通信できます。NetworkPolicy で次のようにしてください。
+
+  1. NetworkPolicy default-deny: shop のすべての Pod で、入ってくる通信 (Ingress) と出ていく通信 (Egress) を既定で拒否する
+  2. shop のすべての Pod から、クラスタの DNS (kube-system の CoreDNS、UDP と TCP の 53 番) へは出ていける
+  3. frontend から backend の TCP 8080 番へは通信できる (それ以外の Pod から backend へは届かない)
+
+  Pod は変えないでください。frontend は backend に届くと Ready に、other は名前が引けて backend に届かないと Ready になります。
+  (NetworkPolicy を守らせない CNI (flannel) のクラスタでは、Pod の Ready は変わりません)
+checks:
+  - description: default-deny が shop のすべての Pod を選んでいる
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    namespace: shop
+    name: default-deny
+    jsonpath: '{.spec.podSelector}'
+    equals: "{}"
+  - description: default-deny が入ってくる通信 (Ingress) を拒否する
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    namespace: shop
+    name: default-deny
+    jsonpath: '{.spec.policyTypes}'
+    contains: Ingress
+  - description: default-deny が出ていく通信 (Egress) を拒否する
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    namespace: shop
+    name: default-deny
+    jsonpath: '{.spec.policyTypes}'
+    contains: Egress
+  - description: frontend から backend に届く (frontend が Ready)
+    apiVersion: v1
+    kind: Pod
+    namespace: shop
+    name: frontend
+    jsonpath: '{.status.conditions[?(@.type=="Ready")].status}'
+    equals: "True"
+  - description: other は名前が引けるが backend には届かない (other が Ready)
+    apiVersion: v1
+    kind: Pod
+    namespace: shop
+    name: other
+    jsonpath: '{.status.conditions[?(@.type=="Ready")].status}'
+    equals: "True"
+hint: |
+  podSelector: {} は Namespace のすべての Pod を選びます。ルールを書かない policyTypes は「すべて拒否」になります。
+  NetworkPolicy は足し算で、どれか 1 つが許せば通ります。DNS、frontend の Egress、backend の Ingress を別々に許します。
+  CoreDNS の Pod は kube-system にあり、ラベル k8s-app=kube-dns が付いています。
+  Namespace は kubernetes.io/metadata.name ラベルで選べます。
+solution: |
+  まず全部拒否します。
+
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: default-deny
+      namespace: shop
+    spec:
+      podSelector: {}
+      policyTypes: [Ingress, Egress]
+
+  これだけだと名前も引けなくなるので、DNS への Egress を許します (allow-dns)。
+  to に namespaceSelector (kubernetes.io/metadata.name: kube-system) と podSelector (k8s-app: kube-dns) を
+  同じ要素に書くと「kube-system の CoreDNS」の意味になります。ports は UDP 53 と TCP 53。
+
+  frontend → backend は、frontend の Egress (allow-frontend-egress) と backend の Ingress (allow-backend-ingress) の
+  両方を許します。片方だけでは届きません。
+
+  kubectl -n shop get pods で frontend と other が 1/1 になれば完成です。
+answer: |
+  apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: default-deny
+    namespace: shop
+  spec:
+    podSelector: {}
+    policyTypes: ["Ingress", "Egress"]
+  ---
+  apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: allow-dns
+    namespace: shop
+  spec:
+    podSelector: {}
+    policyTypes: ["Egress"]
+    egress:
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: kube-system
+            podSelector:
+              matchLabels:
+                k8s-app: kube-dns
+        ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+  ---
+  apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: allow-frontend-egress
+    namespace: shop
+  spec:
+    podSelector:
+      matchLabels:
+        app: frontend
+    policyTypes: ["Egress"]
+    egress:
+      - to:
+          - podSelector:
+              matchLabels:
+                app: backend
+        ports:
+          - protocol: TCP
+            port: 8080
+  ---
+  apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: allow-backend-ingress
+    namespace: shop
+  spec:
+    podSelector:
+      matchLabels:
+        app: backend
+    policyTypes: ["Ingress"]
+    ingress:
+      - from:
+          - podSelector:
+              matchLabels:
+                app: frontend
+        ports:
+          - protocol: TCP
+            port: 8080
