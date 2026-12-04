@@ -735,6 +735,175 @@ YAML
         fi
         echo "    node-exporter: $ready / $nodes"
         ;;
+      headlamp)
+        if [[ $CNI == cilium || $DISTRO == k3s ]]; then
+          [[ -n $url ]] || die "Headlamp の画面の URL がありません: $st"
+          curl -fsS --max-time 10 -o /dev/null "$url/" || die "Headlamp の画面 ($url) に届きません"
+          echo "    $url/: OK"
+        fi
+        k -n headlamp create token headlamp --duration 10m >/dev/null || die "Headlamp のトークンを作れません"
+        echo "    ログインのトークン: OK"
+        ;;
+      envoy-gateway)
+        # GatewayClass、Gateway、HTTPRoute を作り、Envoy を通ってバックエンドに届くことを確かめる
+        k apply -f - >/dev/null <<YAML
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: e2e-eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: e2e-gw
+  namespace: default
+spec:
+  gatewayClassName: e2e-eg
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: e2e-backend
+  namespace: default
+spec:
+  selector:
+    matchLabels: {app: e2e-backend}
+  template:
+    metadata:
+      labels: {app: e2e-backend}
+    spec:
+      containers:
+        - name: httpd
+          image: $BUSYBOX_IMAGE
+          command: ["sh", "-c", "mkdir -p /www && echo e2e-envoy-gateway > /www/index.html && exec httpd -f -p 8080 -h /www"]
+          ports: [{containerPort: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: e2e-backend
+  namespace: default
+spec:
+  selector: {app: e2e-backend}
+  ports: [{port: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: e2e-route
+  namespace: default
+spec:
+  parentRefs: [{name: e2e-gw}]
+  rules:
+    - backendRefs: [{name: e2e-backend, port: 8080}]
+YAML
+        k wait --for=condition=Accepted gatewayclass/e2e-eg --timeout=180s >/dev/null || die "Envoy Gateway が GatewayClass を受け付けません"
+        if [[ $CNI == cilium ]]; then
+          k wait --for=condition=Programmed gateway/e2e-gw --timeout=300s >/dev/null || { k get gateway e2e-gw -o yaml; die "Gateway が Programmed になりません"; }
+          k rollout status deployment/e2e-backend --timeout=180s >/dev/null || die "バックエンドが動きません"
+          gw=$(k get gateway e2e-gw -o jsonpath='{.status.addresses[0].value}')
+          ok=""
+          for _ in $(seq 1 30); do curl -fsS --max-time 5 "http://$gw/" 2>/dev/null | grep -q e2e-envoy-gateway && { ok=1; break; }; sleep 5; done
+          [[ -n $ok ]] || die "Gateway ($gw) を通ってバックエンドに届きません"
+          echo "    http://$gw/ → HTTPRoute → バックエンド: OK"
+        fi
+        k delete httproute e2e-route >/dev/null
+        k delete gateway e2e-gw >/dev/null
+        k delete gatewayclass e2e-eg >/dev/null
+        k delete deployment,service e2e-backend >/dev/null
+        echo "    GatewayClass の受け付け: OK"
+        ;;
+      kyverno)
+        # ラベルの無い ConfigMap を拒否するポリシーで、拒否されることと、ラベルがあれば通ることを確かめる
+        k apply -f - >/dev/null <<'YAML'
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: e2e-require-team
+spec:
+  background: false
+  rules:
+    - name: require-team
+      match:
+        any:
+          - resources:
+              kinds: [ConfigMap]
+              namespaces: [default]
+              names: ["kyverno-e2e-*"]
+      validate:
+        failureAction: Enforce
+        message: "the label team is required"
+        pattern:
+          metadata:
+            labels:
+              team: "?*"
+YAML
+        k wait --for=condition=Ready clusterpolicy/e2e-require-team --timeout=180s >/dev/null || die "Kyverno のポリシーが Ready になりません"
+        denied=""
+        for _ in $(seq 1 24); do
+          if out=$(k -n default create configmap kyverno-e2e-denied 2>&1); then
+            k -n default delete configmap kyverno-e2e-denied >/dev/null
+          elif grep -q "the label team is required" <<<"$out"; then
+            denied=1; break
+          fi
+          sleep 5
+        done
+        [[ -n $denied ]] || die "Kyverno のポリシーで拒否されません: $out"
+        k -n default create configmap kyverno-e2e-ok --dry-run=client -o yaml | k label --local -f - team=e2e -o yaml | k apply -f - >/dev/null || die "ラベルのある ConfigMap が拒否されます"
+        k -n default delete configmap kyverno-e2e-ok >/dev/null
+        k delete clusterpolicy e2e-require-team >/dev/null
+        echo "    ポリシーでの拒否: OK"
+        ;;
+      external-secrets)
+        # fake のプロバイダーの値が Secret に同期されることを確かめる (webhook の準備ができるまで apply をくり返す)
+        ok=""
+        for _ in $(seq 1 24); do
+          k apply -f - >/dev/null 2>"$LOG_DIR/eso.txt" <<'YAML' && { ok=1; break; }
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: e2e-fake
+  namespace: default
+spec:
+  provider:
+    fake:
+      data:
+        - key: /e2e/password
+          value: e2e-s3cr3t
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: e2e
+  namespace: default
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: e2e-fake
+    kind: SecretStore
+  target:
+    name: e2e-synced
+  data:
+    - secretKey: password
+      remoteRef:
+        key: /e2e/password
+YAML
+          sleep 5
+        done
+        [[ -n $ok ]] || { cat "$LOG_DIR/eso.txt"; die "SecretStore / ExternalSecret を作れません"; }
+        k wait --for=condition=Ready externalsecret/e2e --timeout=180s >/dev/null || { k get externalsecret e2e -o yaml; die "ExternalSecret が Ready になりません"; }
+        [[ $(k get secret e2e-synced -o jsonpath='{.data.password}' | base64 -d) == e2e-s3cr3t ]] || die "同期した Secret の値が違います"
+        k delete externalsecret e2e >/dev/null
+        k delete secretstore e2e-fake >/dev/null
+        k delete secret e2e-synced --ignore-not-found >/dev/null
+        echo "    fake のプロバイダーから Secret への同期: OK"
+        ;;
     esac
   done
   # 最後のアドオンを外す (Namespace も消える)
@@ -754,6 +923,13 @@ YAML
   if [[ $ns != kube-system ]]; then
     for _ in $(seq 1 60); do k get namespace "$ns" >/dev/null 2>&1 || break; sleep 5; done
     k get namespace "$ns" >/dev/null 2>&1 && die "$id: Namespace $ns が消えません"
+  fi
+  if [[ $id == kyverno ]]; then
+    # webhook が消えていて、API サーバーへの書き込みが止まらない
+    k get validatingwebhookconfigurations,mutatingwebhookconfigurations -o name | grep -i kyverno && die "Kyverno の webhook が残っています"
+    k -n default create configmap kyverno-e2e-after >/dev/null || die "Kyverno を外したあとに ConfigMap を作れません"
+    k -n default delete configmap kyverno-e2e-after >/dev/null
+    echo "    webhook が残っていない: OK"
   fi
   echo "    $id: 外れました ($((SECONDS - start))s)"
 fi

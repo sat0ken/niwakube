@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -97,9 +98,34 @@ func TestCatalogValues(t *testing.T) {
 			}
 		}
 	}
-	argo, _ := Get("argo-cd")
-	if !strings.Contains(argo.Values(Env{CNI: "cilium"}), "LoadBalancer") || strings.Contains(argo.Values(Env{Distro: "kubeadm", CNI: "flannel"}), "LoadBalancer") {
-		t.Error("the Argo CD UI must be a LoadBalancer only where the cluster gives it an IP")
+	for _, id := range []string{"argo-cd", "headlamp"} {
+		a, _ := Get(id)
+		if !strings.Contains(a.Values(Env{CNI: "cilium"}), "LoadBalancer") || strings.Contains(a.Values(Env{Distro: "kubeadm", CNI: "flannel"}), "LoadBalancer") {
+			t.Errorf("the %s UI must be a LoadBalancer only where the cluster gives it an IP", id)
+		}
+	}
+	// k3s では、画面の Service を Traefik (80・443) と重ならない、画面ごとに違うポートにする
+	ports := map[int]string{}
+	for _, a := range Addons {
+		if a.UI == nil {
+			continue
+		}
+		p := a.UI.port(Env{Distro: "k3s"})
+		if p == 80 || p == 443 || ports[p] != "" {
+			t.Errorf("%s: port %d on k3s conflicts (%s)", a.ID, p, ports[p])
+		}
+		ports[p] = a.ID
+		if !strings.Contains(a.Values(Env{Distro: "k3s", CNI: "flannel"}), fmt.Sprint(p)) {
+			t.Errorf("%s: the k3s values do not set the port %d", a.ID, p)
+		}
+		if a.UI.port(Env{Distro: "kubeadm"}) != a.UI.Port {
+			t.Errorf("%s: port on kubeadm", a.ID)
+		}
+	}
+	eg, _ := Get("envoy-gateway")
+	var crds map[string]any
+	if err := yaml.UnmarshalStrict([]byte(eg.crds.Values), &crds); err != nil {
+		t.Errorf("envoy-gateway CRD values: %v", err)
 	}
 	if _, err := Get("nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown addon: %v", err)
@@ -125,7 +151,7 @@ func TestListStatus(t *testing.T) {
 	if s := by["cert-manager"]; s.State != "installed" || s.Version != "v1.19.1" || !s.Available {
 		t.Errorf("cert-manager: %+v", s)
 	}
-	if s := by["argo-cd"]; s.State != "installed" || s.Version != "9.1.0" || s.URL != "http://172.30.1.100" {
+	if s := by["argo-cd"]; s.State != "installed" || s.Version != "9.1.0" || s.URL != "http://172.30.1.100:8080" { // k3s では Traefik と重ならないポート
 		t.Errorf("argo-cd: %+v", s)
 	}
 	if s := by["metrics-server"]; s.Available || !strings.Contains(s.Reason, "k3s") || s.State != "" {
@@ -217,6 +243,52 @@ func TestInstallAndUninstall(t *testing.T) {
 		t.Errorf("retry after failure: %v", err)
 	}
 	wait(t, m, "demo")
+}
+
+// OCI の chart は --repo を付けずに参照で渡し、大きな CRD は helm template して先に apply する
+func TestInstallOCIWithCRDs(t *testing.T) {
+	ctx := context.Background()
+	h := &fakeHelm{list: "[]"}
+	k := &fakeKube{}
+	m := newManager(Env{Distro: "kubeadm", CNI: "cilium", Ready: true}, h, k)
+	if err := m.Install(ctx, "demo", "envoy-gateway"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, m, "demo")
+	if len(h.calls) != 2 {
+		t.Fatalf("helm calls: %v", h.calls)
+	}
+	tmpl, up := strings.Join(h.calls[0], " "), strings.Join(h.calls[1], " ")
+	if !strings.HasPrefix(tmpl, "template envoy-gateway-crds oci://docker.io/envoyproxy/gateway-crds-helm --values ") {
+		t.Errorf("template args: %s", tmpl)
+	}
+	if !strings.HasPrefix(up, "upgrade --install envoy-gateway oci://docker.io/envoyproxy/gateway-helm --namespace envoy-gateway-system ") {
+		t.Errorf("upgrade args: %s", up)
+	}
+	if strings.Contains(tmpl+up, "--repo") {
+		t.Error("an OCI chart must not be given --repo")
+	}
+	// Namespace、helm template の出力 (fakeHelm は "ok" を返す) の順に apply する
+	if len(k.applied) != 2 || !strings.Contains(k.applied[0], "kind: Namespace") || k.applied[1] != "ok" {
+		t.Errorf("applied: %q", k.applied)
+	}
+
+	// CRD を入れられなければ、helm upgrade はしない
+	h2 := &fakeHelm{list: "[]", fail: errors.New("exit status 1")}
+	m = newManager(Env{Distro: "kubeadm", CNI: "cilium", Ready: true}, h2, &fakeKube{})
+	if err := m.Install(ctx, "demo", "envoy-gateway"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, m, "demo")
+	if len(h2.calls) != 1 {
+		t.Errorf("helm calls after a failed template: %v", h2.calls)
+	}
+	sts, _ := m.List(ctx, "demo")
+	for _, s := range sts {
+		if s.ID == "envoy-gateway" && (s.State != "failed" || !strings.Contains(s.Error, "helm template gateway-crds-helm")) {
+			t.Errorf("state: %+v", s)
+		}
+	}
 }
 
 func TestNoHelm(t *testing.T) {

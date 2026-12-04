@@ -1,5 +1,6 @@
 // Package catalog は、できたクラスタにあとから入れるアドオン (Argo CD、kube-prometheus-stack、cert-manager、
-// metrics-server) のカタログ。Web UI のボタン 1 つで入れられるようにする。
+// metrics-server、Headlamp、Envoy Gateway、Kyverno、External Secrets Operator) のカタログ。
+// Web UI のボタン 1 つで入れられるようにする。
 //
 // niwakubed がホストの helm を、クラスタの admin の kubeconfig で動かし、上流の Helm chart を入れる
 // (helm upgrade --install --wait)。chart のバージョンは指定せず、そのときの最新を入れる (もう一度押すと最新に上げる)。
@@ -48,7 +49,7 @@ type Addon struct {
 	Name        string `json:"name"`
 	Category    string `json:"category"`
 	Description string `json:"description"`
-	Repo        string `json:"repo"`  // Helm chart のリポジトリ
+	Repo        string `json:"repo"`  // Helm chart のリポジトリ (oci:// なら OCI のレジストリ)
 	Chart       string `json:"chart"` // chart の名前
 	Namespace   string `json:"namespace"`
 	Release     string `json:"release"`
@@ -64,6 +65,22 @@ type Addon struct {
 	privileged bool
 	// builtin はこのクラスタにもともと入っているときの理由
 	builtin func(Env) string
+	// crds は、大きくて helm のリリースに収まらない CRD を入れる chart (helm template して server-side apply する)
+	crds *crdChart
+}
+
+// crdChart は CRD だけの chart (アドオンと同じリポジトリにある)。
+type crdChart struct {
+	Chart  string
+	Values string
+}
+
+// chartArgs は helm に渡す chart の指定 (OCI なら参照、そうでなければ chart の名前と --repo)。
+func (a *Addon) chartArgs(chart string) []string {
+	if strings.HasPrefix(a.Repo, "oci://") {
+		return []string{strings.TrimSuffix(a.Repo, "/") + "/" + chart}
+	}
+	return []string{chart, "--repo", a.Repo}
 }
 
 // UI は Web の画面の Service。
@@ -71,6 +88,17 @@ type UI struct {
 	Service string `json:"service"`
 	Port    int    `json:"port"`
 	Scheme  string `json:"scheme"` // http | https
+	// K3sPort は k3s での Service のポート。k3s の ServiceLB では Traefik が 80・443 番を使っていて、
+	// 同じポートの LoadBalancer には IP が付かないので、画面ごとに別のポートにする (values でも同じポートにする)
+	K3sPort int `json:"-"`
+}
+
+// port はクラスタ e での Service のポート。
+func (u *UI) port(e Env) int {
+	if e.Distro == "k3s" && u.K3sPort != 0 {
+		return u.K3sPort
+	}
+	return u.Port
 }
 
 // Addons はカタログ。
@@ -106,13 +134,16 @@ var Addons = []*Addon{
 		Description: "Git のリポジトリにあるマニフェストを、クラスタに同期し続ける (GitOps)。Web の画面で同期の状態が見られる",
 		Repo:        "https://argoproj.github.io/argo-helm", Chart: "argo-cd",
 		Namespace: "argocd", Release: "argocd", MemoryMiB: 1024,
-		UI: &UI{Service: "argocd-server", Port: 80, Scheme: "http"},
+		UI: &UI{Service: "argocd-server", Port: 80, Scheme: "http", K3sPort: 8080},
 		Usage: "ユーザー admin、初期パスワードは kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d で取れます。" +
 			"外しても CRD (Application など) は残ります。",
 		values: func(e Env) string {
 			v := "fullnameOverride: argocd\nconfigs:\n  params:\n    server.insecure: true\n"
 			if e.loadBalancer() {
 				v += "server:\n  service:\n    type: LoadBalancer\n"
+				if e.Distro == "k3s" {
+					v += "    servicePortHttp: 8080\n    servicePortHttps: 8443\n"
+				}
 			}
 			return v
 		},
@@ -122,7 +153,7 @@ var Addons = []*Addon{
 		Description: "Prometheus、Alertmanager、Grafana、node-exporter、kube-state-metrics をまとめて入れ、クラスタのダッシュボードを作る",
 		Repo:        "https://prometheus-community.github.io/helm-charts", Chart: "kube-prometheus-stack",
 		Namespace: "monitoring", Release: "kube-prometheus-stack", MemoryMiB: 2048,
-		UI: &UI{Service: "grafana", Port: 80, Scheme: "http"},
+		UI: &UI{Service: "grafana", Port: 80, Scheme: "http", K3sPort: 3000},
 		Usage: "Grafana のユーザー admin、パスワードは kubectl -n monitoring get secret grafana -o jsonpath='{.data.admin-password}' | base64 -d で取れます。" +
 			"ほかの Namespace の ServiceMonitor / PodMonitor も集めます。メトリクスは 3 日分で、Pod を作り直すと消えます。外しても CRD は残ります。",
 		privileged: true,
@@ -148,9 +179,64 @@ grafana:
 `
 			if e.loadBalancer() {
 				v += "  service:\n    type: LoadBalancer\n"
+				if e.Distro == "k3s" {
+					v += "    port: 3000\n"
+				}
 			}
 			return v
 		},
+	},
+	{
+		ID: "headlamp", Name: "Headlamp", Category: "ダッシュボード",
+		Description: "Kubernetes の Web のダッシュボード。リソースの一覧・編集、Pod のログ・シェル、イベントを画面で見られる",
+		Repo:        "https://kubernetes-sigs.github.io/headlamp/", Chart: "headlamp",
+		Namespace: "headlamp", Release: "headlamp", MemoryMiB: 128,
+		UI: &UI{Service: "headlamp", Port: 80, Scheme: "http", K3sPort: 4466},
+		Usage: "ログインのトークンは kubectl -n headlamp create token headlamp で作れます。" +
+			"この ServiceAccount は cluster-admin なので、トークンの扱いに気をつけてください。",
+		values: func(e Env) string {
+			v := "fullnameOverride: headlamp\n"
+			if e.loadBalancer() {
+				v += "service:\n  type: LoadBalancer\n"
+				if e.Distro == "k3s" {
+					v += "  port: 4466\n"
+				}
+			}
+			return v
+		},
+	},
+	{
+		ID: "envoy-gateway", Name: "Envoy Gateway", Category: "ネットワーク",
+		Description: "Gateway API (Gateway、HTTPRoute など) の実装。Gateway を作ると Envoy が立ち、外からの HTTP・gRPC・TLS を Service に振り分ける",
+		Repo:        "oci://docker.io/envoyproxy", Chart: "gateway-helm",
+		Namespace: "envoy-gateway-system", Release: "envoy-gateway", MemoryMiB: 512,
+		Usage: "GatewayClass (spec.controllerName: gateway.envoyproxy.io/gatewayclass-controller)、Gateway、HTTPRoute を作ると、" +
+			"Gateway ごとに Envoy の Pod と LoadBalancer の Service が envoy-gateway-system にできます。" +
+			"IP が付くのは Cilium のクラスタです (k3s は Traefik が 80・443 番を使っているので、ほかのポートで待ち受けます)。" +
+			"Gateway API と Envoy Gateway の CRD も入れ、外しても CRD は残ります。",
+		// CRD は大きくて helm のリリースの上限 (1 MiB) を超えるので、別の chart を template して入れる
+		values: func(Env) string { return "crds:\n  enabled: false\n" },
+		crds: &crdChart{Chart: "gateway-crds-helm",
+			Values: "crds:\n  gatewayAPI:\n    enabled: true\n    channel: experimental\n  envoyGateway:\n    enabled: true\n"},
+	},
+	{
+		ID: "kyverno", Name: "Kyverno", Category: "セキュリティ",
+		Description: "ポリシーエンジン。YAML で書いたポリシーで、リソースを検証 (拒否)・書き換え・生成する (ラベルを必須にする、特権コンテナを禁止するなど)",
+		Repo:        "https://kyverno.github.io/kyverno/", Chart: "kyverno",
+		Namespace: "kyverno", Release: "kyverno", MemoryMiB: 512,
+		Usage: "ClusterPolicy を作ると、リソースの作成・更新を確かめます (validate.failureAction: Enforce で拒否、Audit なら PolicyReport に記録するだけ)。" +
+			"外すときは Kyverno の webhook も消すので、外したあとにポリシーで止まることはありません。",
+		// 外すときに、Kyverno が作った webhook の設定を消す (残ると、API サーバーへの書き込みが止まる)
+		values: func(Env) string { return "webhooksCleanup:\n  enabled: true\n" },
+	},
+	{
+		ID: "external-secrets", Name: "External Secrets Operator", Category: "セキュリティ",
+		Description: "外部のシークレットの保管場所 (Vault、AWS Secrets Manager、1Password など) の値を、Kubernetes の Secret に同期する",
+		Repo:        "https://charts.external-secrets.io", Chart: "external-secrets",
+		Namespace: "external-secrets", Release: "external-secrets", MemoryMiB: 256,
+		Usage: "SecretStore (どこから取るか) と ExternalSecret (どの値をどの Secret にするか) を作ると、Secret ができて同期され続けます。" +
+			"試すだけなら SecretStore の provider に fake (値をそのまま書く) が使えます。",
+		values: func(Env) string { return "installCRDs: true\n" },
 	},
 }
 
@@ -364,8 +450,8 @@ func (m *Manager) uiURL(ctx context.Context, t *Target, a *Addon) string {
 	for _, in := range ingress {
 		if ip, _ := in.(map[string]any)["ip"].(string); ip != "" {
 			u := fmt.Sprintf("%s://%s", a.UI.Scheme, ip)
-			if !(a.UI.Scheme == "http" && a.UI.Port == 80) && !(a.UI.Scheme == "https" && a.UI.Port == 443) {
-				u += fmt.Sprintf(":%d", a.UI.Port)
+			if port := a.UI.port(t.Env); !(a.UI.Scheme == "http" && port == 80) && !(a.UI.Scheme == "https" && port == 443) {
+				u += fmt.Sprintf(":%d", port)
 			}
 			return u
 		}
@@ -458,14 +544,37 @@ func (m *Manager) Install(ctx context.Context, cluster, id string) error {
 		if err := os.WriteFile(values, []byte(a.Values(t.Env)), 0o600); err != nil {
 			return err
 		}
-		out, err := m.helm(ctx, string(t.Kubeconfig), "upgrade", "--install", a.Release, a.Chart,
-			"--repo", a.Repo, "--namespace", a.Namespace, "--create-namespace", "--values", values,
+		if a.crds != nil {
+			if err := m.applyCRDs(ctx, t, a, dir); err != nil {
+				return err
+			}
+		}
+		args := append([]string{"upgrade", "--install", a.Release}, a.chartArgs(a.Chart)...)
+		args = append(args, "--namespace", a.Namespace, "--create-namespace", "--values", values,
 			"--wait", "--timeout", m.timeout().String())
+		out, err := m.helm(ctx, string(t.Kubeconfig), args...)
 		if err != nil {
 			return fmt.Errorf("helm upgrade --install: %w: %s", err, lastLines(out, 5))
 		}
 		return nil
 	})
+}
+
+// applyCRDs は a.crds の chart を helm template して、CRD を server-side apply する。
+func (m *Manager) applyCRDs(ctx context.Context, t *Target, a *Addon, dir string) error {
+	values := filepath.Join(dir, "crds-values.yaml")
+	if err := os.WriteFile(values, []byte(a.crds.Values), 0o600); err != nil {
+		return err
+	}
+	args := append([]string{"template", a.Release + "-crds"}, a.chartArgs(a.crds.Chart)...)
+	out, err := m.helm(ctx, string(t.Kubeconfig), append(args, "--values", values)...)
+	if err != nil {
+		return fmt.Errorf("helm template %s: %w: %s", a.crds.Chart, err, lastLines(out, 5))
+	}
+	if err := t.Kube.Apply(ctx, string(out)); err != nil {
+		return fmt.Errorf("%s の CRD: %w", a.Name, err)
+	}
+	return nil
 }
 
 // Uninstall はアドオンを外す (helm uninstall のあと、kube-system 以外なら Namespace も消す)。裏で動かし、すぐに返る。
