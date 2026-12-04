@@ -935,7 +935,9 @@ YAML
         [[ -n $ok ]] || die "ambient の Namespace の Pod どうしで通信できません"
         ok=""
         for _ in $(seq 1 12); do
-          k -n istio-system logs -l app=ztunnel --tail=-1 2>/dev/null | grep -q 'spiffe://cluster.local/ns/ambient-e2e/sa/default' && { ok=1; break; }
+          # grep -q が先に終わると kubectl が SIGPIPE で失敗し、pipefail でパイプ全体が失敗になるので、ファイルに書いてから探す
+          k -n istio-system logs -l app=ztunnel --tail=-1 >"$LOG_DIR/ztunnel.txt" 2>/dev/null || true
+          grep -q 'spiffe://cluster.local/ns/ambient-e2e/sa/default' "$LOG_DIR/ztunnel.txt" && { ok=1; break; }
           sleep 5
         done
         [[ -n $ok ]] || { k -n istio-system logs -l app=ztunnel --tail=20 || true; die "ztunnel のログに mTLS の ID がありません"; }
