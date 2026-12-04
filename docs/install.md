@@ -266,6 +266,8 @@ sudo systemctl enable --now niwakubed
 curl -s localhost:8080/healthz
 ```
 
+一度入れたあとは、Web UI のダッシュボードの「niwakubed のバージョン」から、GitHub のリリースに更新できる (README の「niwakubed の更新」)。
+
 ### 6.5 Web UI を開く
 
 niwakubed は `127.0.0.1:8080` だけで待ち受けている。普段使う PC から SSH のポート転送でつなぐ

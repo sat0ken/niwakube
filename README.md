@@ -116,6 +116,9 @@ go run ./cmd/niwakubed --dev-fake-backend --data-dir /tmp/niwakube-dev --run-dir
 | メソッド | パス | 説明 |
 |---|---|---|
 | GET | `/api/host` | ホストの CPU・メモリ・ディスクと、VM に割り当てた量 (`usage` に最後に読んだ CPU の使用率・PSI など) |
+| GET | `/api/update` | niwakubed の今のバージョン、最新のリリース、更新の進み具合 (下記「niwakubed の更新」) |
+| POST | `/api/update` / `/api/update/rollback` | 最新のリリースに更新する / 前のバージョンに戻す。どちらも置き換えて再起動する (202) |
+| POST | `/api/update/check` | GitHub で最新のリリースを調べ直す |
 | GET | `/api/metrics` | ホストとノードの使用量の履歴 (`?range=1h\|6h\|24h\|7d`、`&cluster=<名前>` でそのクラスタだけ。下記) |
 | GET | `/api/backends` | 使えるバックエンドの一覧 |
 | GET | `/auth/providers` / `/auth/me` | ログインに使えるプロバイダー / ログインしている人 (ログインを使うときだけ。下記) |
@@ -384,6 +387,19 @@ curl -s -X POST localhost:8080/api/clusters/demo/snapshots/before-upgrade/restor
 | メソッド | パス | 説明 |
 |---|---|---|
 | GET | `/api/metrics` | `host` (ホストの点: `cpu` %、`mem` / `swap` MiB、`psiCpu` / `psiMem` / `psiMemFull` %)、`nodes` (ノードごとの点: `cpu` コア、`mem` MiB と、割り当て)、`current` (最後に読んだ値)。`step` は点の間隔 (秒) |
+
+### niwakubed の更新
+
+ダッシュボードの「niwakubed のバージョン」から、GitHub の最新のリリースに更新できる。新しいリリースがあると、上のバーに「更新があります」が出る。
+
+- niwakubed は 6 時間ごとに (と「今すぐ調べる」で) GitHub の API で最新のリリースを調べる (`--update-check=false` で調べない)
+- 更新すると、リリースからこのミニPC 用のバイナリ (`niwakubed-linux-<arch>`) と `SHA256SUMS` を取ってきてハッシュを確かめ、
+  `--version` がリリースのタグを返すことも確かめてから、動いているバイナリ (`/usr/local/bin/niwakubed`) と置き換え、
+  `systemctl restart niwakubed` で再起動する。VM / コンテナは別の unit なので止まらない (開いているターミナルは切れる)
+- 前のバイナリは `/usr/local/bin/niwakubed.prev` に残り、「<前のバージョン> に戻す」でいつでも戻せる (もう一度戻すと、また新しい方になる)
+- クラスタの操作中 (構築、サイズ・台数の変更、スナップショット) やアドオンを入れている間は、再起動で止まってしまうので更新できない
+- systemd の unit (`deploy/niwakubed.service`) で動かしているときだけ使える。ソースからビルドしたもの (`v0.6.1-4-g1f66bdd`) は、
+  そのタグより新しいリリースが出たときだけ更新を勧める
 
 ### アドオンのカタログ
 

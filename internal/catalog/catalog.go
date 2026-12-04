@@ -373,6 +373,18 @@ func (m *Manager) uiURL(ctx context.Context, t *Target, a *Addon) string {
 	return ""
 }
 
+// Busy は、入れている・外しているアドオンがあればそのクラスタの名前を返す (無ければ空)。
+func (m *Manager) Busy() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for cluster, j := range m.jobs {
+		if j.state != "failed" {
+			return cluster
+		}
+	}
+	return ""
+}
+
 // start は裏で fn を動かす。そのクラスタで別の操作が動いていれば ErrBusy。
 func (m *Manager) start(cluster, addon, state string, fn func(ctx context.Context) error) error {
 	m.mu.Lock()
