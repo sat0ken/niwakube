@@ -115,7 +115,8 @@ go run ./cmd/niwakubed --dev-fake-backend --data-dir /tmp/niwakube-dev --run-dir
 
 | メソッド | パス | 説明 |
 |---|---|---|
-| GET | `/api/host` | ホストの CPU・メモリ・ディスクと、VM に割り当てた量 |
+| GET | `/api/host` | ホストの CPU・メモリ・ディスクと、VM に割り当てた量 (`usage` に最後に読んだ CPU の使用率・PSI など) |
+| GET | `/api/metrics` | ホストとノードの使用量の履歴 (`?range=1h\|6h\|24h\|7d`、`&cluster=<名前>` でそのクラスタだけ。下記) |
 | GET | `/api/backends` | 使えるバックエンドの一覧 |
 | GET | `/auth/providers` / `/auth/me` | ログインに使えるプロバイダー / ログインしている人 (ログインを使うときだけ。下記) |
 | GET | `/auth/login/{provider}` | Google / GitHub のログインへ (`?next=/#/...` で戻り先) |
@@ -364,6 +365,25 @@ curl -s -X POST localhost:8080/api/clusters/demo/snapshots/before-upgrade/restor
 - 戻すと、Kubernetes の中身・ノードの台数とサイズ・NFS のデータがその時点に戻る (あとで足したノードは消え、消したノードは戻る)
 - 進み具合はクラスタの `operation` に出る。クラスタを消すと、そのスナップショットも消える
 - 別の名前のクラスタとして複製することはできない (ノードの IP やホスト名が証明書と etcd に入っているため)
+
+### リソースの使用量
+
+上のバーの「リソース」で、ミニPC の CPU・メモリと、クラスタごとの使用量をグラフで見られる (1 時間 / 6 時間 / 24 時間 / 7 日)。
+クラスタの画面にも、ノードごとのグラフと表が出る。
+
+- ホストは `/proc/stat` (CPU)、`/proc/meminfo` (メモリ、スワップ)、`/proc/pressure/{cpu,memory}` (PSI: CPU やメモリを待たされていた時間の割合) を読む
+- ノードは、どのバックエンドでも systemd-run の unit (`niwakube-vm-<名前>.service`) で動くので、その cgroup (v2) の
+  `cpu.stat` の `usage_usec` と、`memory.current` から `inactive_file` を引いた量 (すぐに捨てられるページキャッシュを除いた working set) を読む。
+  ゲストの中のエージェントは要らない
+- 10 秒ごとに読み、1 時間までは 10 秒刻み、24 時間までは 1 分刻み、7 日までは 10 分刻み (それぞれの平均) で持つ。
+  5 分ごとと niwakubed を止めるときに `<データディレクトリ>/metrics/metrics.json.gz` へ書き出し、起動したときに読み込むので、再起動しても 7 日分が残る
+- 消したクラスタも、7 日のあいだはグラフに「削除済み」で残る
+- VM (cloud-hypervisor) は、ゲストが一度使ったメモリをホストに返さない。ゲストの中で空いてもノードのメモリは減らないので、
+  ここに出るのは「ホストからどれだけ取られているか」(ゲストの中の使用量とは違う)
+
+| メソッド | パス | 説明 |
+|---|---|---|
+| GET | `/api/metrics` | `host` (ホストの点: `cpu` %、`mem` / `swap` MiB、`psiCpu` / `psiMem` / `psiMemFull` %)、`nodes` (ノードごとの点: `cpu` コア、`mem` MiB と、割り当て)、`current` (最後に読んだ値)。`step` は点の間隔 (秒) |
 
 ### アドオンのカタログ
 

@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/sat0ken/niwakube/internal/backend"
+	"github.com/sat0ken/niwakube/internal/metrics"
 )
 
 // HostInfo はホスト (niwakubed が動いているミニPC) の状態。
@@ -23,6 +24,8 @@ type HostInfo struct {
 	Allocated AllocatedInfo `json:"allocated"`
 	// LANAddress はデフォルトルートの出口のアドレス (LAN の PC から見たミニPC の IP)。わからなければ空
 	LANAddress string `json:"lanAddress,omitempty"`
+	// Usage は最後に読んだ使用量 (CPU の使用率、PSI など)。まだ読んでいなければ無い
+	Usage *metrics.HostPoint `json:"usage,omitempty"`
 }
 
 type MemoryInfo struct {
@@ -84,6 +87,9 @@ func (s *Server) hostInfo(w http.ResponseWriter, r *http.Request) {
 	h := HostInfo{Version: s.opts.Version, CPUs: runtime.NumCPU(), Memory: readMeminfo(), Disk: diskInfo(s.opts.DataDir)}
 	h.Hostname, _ = os.Hostname()
 	h.LANAddress = lanAddress()
+	if s.opts.Metrics != nil {
+		h.Usage = s.opts.Metrics.Current()
+	}
 	vms, err := s.svc.List(r.Context())
 	if err != nil {
 		s.writeError(w, err)
