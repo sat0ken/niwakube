@@ -18,6 +18,7 @@ import (
 	"github.com/sat0ken/niwakube/internal/cluster"
 	"github.com/sat0ken/niwakube/internal/handson"
 	"github.com/sat0ken/niwakube/internal/ipam"
+	"github.com/sat0ken/niwakube/internal/kthw"
 	"github.com/sat0ken/niwakube/internal/machine"
 	"github.com/sat0ken/niwakube/internal/metrics"
 	"github.com/sat0ken/niwakube/internal/practice"
@@ -58,6 +59,8 @@ type Options struct {
 	Metrics *metrics.Collector
 	// Update は niwakubed の自己更新 (GitHub のリリースから)。nil なら使えない (501)
 	Update *selfupdate.Updater
+	// KTHW は Kubernetes The Hard Way の環境 (Debian 13 の 4 台)。nil なら使えない (501)
+	KTHW *kthw.Service
 }
 
 func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts ...Options) *Server {
@@ -123,6 +126,11 @@ func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts
 //	GET    /api/clusters/{name}/addons          アドオンのカタログと、クラスタでの状態
 //	POST   /api/clusters/{name}/addons/{id}     アドオンを入れる (入っていれば最新の chart に上げる) (202)
 //	DELETE /api/clusters/{name}/addons/{id}     アドオンを外す (202)
+//	GET    /api/kthw                         Kubernetes The Hard Way の環境 (作れるか、作った 4 台、machines.txt)
+//	POST   /api/kthw                         4 台 (jumpbox / server / node-0 / node-1) を Debian 13 で作る
+//	DELETE /api/kthw                         4 台を消す
+//	POST   /api/kthw/start                   4 台を起動する
+//	POST   /api/kthw/stop                    4 台を止める
 //	GET    /api/clusters/{name}/talosconfig  Talos のみ (?proxy= で proxy-url を入れる)
 //	GET    /api/clusters/{name}/forwards     ホストのポートからクラスタへの転送の一覧
 //	POST   /api/clusters/{name}/forwards     {"hostPort":8080,"ip":"172.30.1.100","port":80}
@@ -188,6 +196,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/kubeconfig", s.mergedKubeconfig)
 	mux.HandleFunc("GET /api/clusters/{name}/terminal", s.terminal)
 	mux.HandleFunc("GET /api/clusters/{name}/talosconfig", s.clientConfig)
+	mux.HandleFunc("GET /api/kthw", s.kthwStatus)
+	mux.HandleFunc("POST /api/kthw", s.createKTHW)
+	mux.HandleFunc("DELETE /api/kthw", s.deleteKTHW)
+	mux.HandleFunc("POST /api/kthw/start", s.startKTHW)
+	mux.HandleFunc("POST /api/kthw/stop", s.stopKTHW)
 	mux.HandleFunc("GET /api/clusters/{name}/forwards", s.listForwards)
 	mux.HandleFunc("POST /api/clusters/{name}/forwards", s.addForward)
 	mux.HandleFunc("DELETE /api/clusters/{name}/forwards/{proto}/{port}", s.deleteForward)
@@ -545,10 +558,10 @@ type errorBody struct {
 func statusFor(err error) int {
 	switch {
 	case errors.Is(err, machine.ErrInvalid), errors.Is(err, backend.ErrImageNotFound), errors.Is(err, practice.ErrUnsupported),
-		errors.Is(err, catalog.ErrUnavailable):
+		errors.Is(err, catalog.ErrUnavailable), errors.Is(err, kthw.ErrUnavailable):
 		return http.StatusBadRequest
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, backend.ErrNotFound), errors.Is(err, practice.ErrNotFound),
-		errors.Is(err, handson.ErrNotFound), errors.Is(err, catalog.ErrNotFound):
+		errors.Is(err, handson.ErrNotFound), errors.Is(err, catalog.ErrNotFound), errors.Is(err, kthw.ErrNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, handson.ErrInvalid):
 		return http.StatusBadRequest

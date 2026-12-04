@@ -39,6 +39,31 @@ jobs:
           name: e2e-logs-vm
           path: e2e-logs/
 
+  # Kubernetes The Hard Way の環境 (Debian 13 の 4 台)。資料の 01〜03 の確認をそのまま動かす
+  kthw:
+    name: Kubernetes The Hard Way
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    env:
+      DEBIAN_IMAGES: "13"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Host setup
+        run: ./scripts/ci-host-setup.sh
+      - name: niwakubed E2E (kthw)
+        run: make e2e-kthw
+      - name: Collect logs
+        if: failure()
+        run: ./scripts/ci-collect-logs.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-logs-kthw
+          path: e2e-logs/
+
   cluster:
     name: Cluster (${{ matrix.profile || matrix.distro }}, ${{ matrix.cni }}, ${{ matrix.runtime }})
     runs-on: ubuntu-26.04

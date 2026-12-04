@@ -17,7 +17,8 @@ ls -l /dev/kvm
 
 # Talos のイメージは niwakubed に組み込んだ machinery と同じバージョンにする
 TALOS_VERSIONS=$(go list -m -f '{{.Version}}' github.com/siderolabs/talos/pkg/machinery)
-sudo BACKEND="${BACKEND:-cloud-hypervisor}" TALOS_VERSIONS="$TALOS_VERSIONS" ./scripts/host-setup.sh
+# Debian のイメージ (Kubernetes The Hard Way 用) は使うジョブだけ取る (DEBIAN_IMAGES=13)
+sudo BACKEND="${BACKEND:-cloud-hypervisor}" TALOS_VERSIONS="$TALOS_VERSIONS" DEBIAN_IMAGES="${DEBIAN_IMAGES-}" ./scripts/host-setup.sh
 
 if sudo iptables -nL DOCKER-USER >/dev/null 2>&1; then
   sudo iptables -I DOCKER-USER -i nkbr0 -j ACCEPT

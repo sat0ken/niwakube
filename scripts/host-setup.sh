@@ -15,6 +15,8 @@ BRIDGE_ADDR=${BRIDGE_ADDR:-172.30.0.1/16}
 VM_SUBNET=${VM_SUBNET:-172.30.0.0/16}
 # VM 用に取得する Ubuntu クラウドイメージのバージョン (スペース区切りで複数可。例: "26.04 24.04")
 UBUNTU_IMAGES=${UBUNTU_IMAGES:-26.04}
+# Kubernetes The Hard Way の 4 台に使う Debian のクラウドイメージのバージョン (cloud-hypervisor のとき)。空にすると取得しない
+DEBIAN_IMAGES=${DEBIAN_IMAGES-13}
 # Talos のイメージのバージョン (niwakubed に組み込んだ Talos の machinery と同じにする)。空にすると取得しない
 TALOS_VERSIONS=${TALOS_VERSIONS-v1.14.7}
 # Image Factory の schematic。既定は拡張機能なし
@@ -309,6 +311,38 @@ fetch_ubuntu_images() {
   done
 }
 
+debian_codename() {
+  case $1 in
+    13) echo trixie ;;
+    *) die "未対応の Debian バージョンです: $1" ;;
+  esac
+}
+
+# fetch_debian_images は Kubernetes The Hard Way の VM に使う Debian の genericcloud イメージ
+# (cloud-init 入り) を取ってきて raw にする
+fetch_debian_images() {
+  local ver codename raw base file tmp sum
+  for ver in $DEBIAN_IMAGES; do
+    codename=$(debian_codename "$ver")
+    raw=$NIWAKUBE_DIR/images/debian-$ver.raw
+    if [[ -f $raw ]]; then
+      log "Debian $ver クラウドイメージは取得済み: $raw"
+      continue
+    fi
+    base=https://cloud.debian.org/images/cloud/$codename/latest
+    file=debian-$ver-genericcloud-amd64.qcow2
+    log "Debian $ver ($codename) クラウドイメージの取得と raw 変換"
+    tmp=$(mktemp -d)
+    curl -fL --progress-bar -o "$tmp/$file" "$base/$file"
+    sum=$(curl -fsSL "$base/SHA512SUMS" | awk -v f="$file" '$2 == f || $2 == "*"f {print $1}')
+    [[ -n $sum ]] || die "$file の SHA512 が見つかりません"
+    echo "$sum  $tmp/$file" | sha512sum -c --quiet - || die "$file の SHA512 が一致しません"
+    qemu-img convert -p -O raw "$tmp/$file" "$raw.tmp"
+    mv "$raw.tmp" "$raw"
+    rm -rf "$tmp"
+  done
+}
+
 # fetch_ubuntu_rootfs は nspawn のノードの土台にする Ubuntu のルートファイルシステムを用意する
 # (ノードごとに overlayfs で重ねるので、ここは読み取り専用の共有の層になる)
 fetch_ubuntu_rootfs() {
@@ -414,6 +448,7 @@ if [[ $BACKEND == nspawn ]]; then
   fetch_ubuntu_rootfs
 else
   fetch_ubuntu_images
+  fetch_debian_images
   fetch_talos_images
 fi
 setup_nfs

@@ -32,6 +32,7 @@ import (
 	"github.com/sat0ken/niwakube/internal/distro/talos"
 	"github.com/sat0ken/niwakube/internal/handson"
 	"github.com/sat0ken/niwakube/internal/ipam"
+	"github.com/sat0ken/niwakube/internal/kthw"
 	"github.com/sat0ken/niwakube/internal/kube"
 	"github.com/sat0ken/niwakube/internal/machine"
 	"github.com/sat0ken/niwakube/internal/metrics"
@@ -399,6 +400,14 @@ func run() error {
 		log.Info("login is enabled", "providers", names, "apiToken", acfg.Token != "")
 	}
 
+	// Kubernetes The Hard Way の環境 (Debian 13 の 4 台)。イメージは host-setup.sh が images/debian-13.raw に置く
+	kcfg := kthw.Config{Dir: filepath.Join(*dataDir, "kthw"), ImageDir: filepath.Join(*dataDir, "images"),
+		HostKey: strings.TrimSuffix(keyPath, ".pub")}
+	if *devFake {
+		kcfg.ImageDir = ""
+	}
+	hardway := kthw.New(kcfg, svc, log)
+
 	srv := &http.Server{
 		Addr: *listen,
 		Handler: api.New(svc, clusters, log, api.Options{
@@ -414,6 +423,7 @@ func run() error {
 			Auth:         authn,
 			Metrics:      usage,
 			Update:       updater,
+			KTHW:         hardway,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

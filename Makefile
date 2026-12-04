@@ -2,7 +2,7 @@ BIN := bin/niwakubed
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test vet install e2e e2e-cluster
+.PHONY: build test vet install e2e e2e-cluster e2e-kthw
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/niwakubed
@@ -34,3 +34,7 @@ RUNTIME ?= runc
 RUNTIMES ?=
 e2e-cluster: build
 	sudo BACKEND=$(BACKEND) PROFILE=$(PROFILE) DISTRO=$(DISTRO) CNI=$(CNI) RUNTIME=$(RUNTIME) RUNTIMES="$(RUNTIMES)" LIFECYCLE="$(LIFECYCLE)" ADDONS="$(ADDONS)" ./scripts/e2e-cluster.sh $(BIN)
+
+# Kubernetes The Hard Way の環境 (Debian 13 の 4 台) の E2E。host-setup.sh で images/debian-13.raw を取っておくこと
+e2e-kthw: build
+	sudo ./scripts/e2e-kthw.sh $(BIN)

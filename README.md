@@ -132,6 +132,9 @@ go run ./cmd/niwakubed --dev-fake-backend --data-dir /tmp/niwakube-dev --run-dir
 | POST | `/api/vms/{name}/stop` | 停止 (`?force=true` で強制停止) |
 | GET | `/api/vms/{name}/serial` | シリアルコンソールのログ (`?bytes=N` で末尾 N バイト) |
 | POST | `/api/vms/{name}/resize` | vCPU・メモリ・ディスクを変える (`{"cpus":4,"memoryMiB":8192,"diskGiB":50}`)。動いていれば止めて変えて起動し直す。ディスクは広げるだけ |
+| GET | `/api/kthw` | Kubernetes The Hard Way の環境を作れるか (`available`、`reason`) と、作った 4 台 (`env`。無ければ `null`) |
+| POST / DELETE | `/api/kthw` | 4 台 (jumpbox / server / node-0 / node-1) を Debian 13 で作る / 消す (下記「Kubernetes The Hard Way」) |
+| POST | `/api/kthw/start` / `/api/kthw/stop` | 4 台を起動する / 止める |
 
 ```bash
 curl -s -X POST localhost:8080/api/vms -d '{"name":"vm1","cpus":2,"memoryMiB":4096,"diskGiB":20}'
@@ -503,6 +506,18 @@ niwakube のクラスタで進められる。Web UI の上のメニューの「�
   `kind-kind` / `kind-istio-ambient` のコンテキストで両方を使える
 - 章ごとの読み替え (`helmfile sync -f helm/helmfile.yaml` は実行しない、`docker exec kind-worker` は `ssh worker` など) は [docs/cnd-handson.md](docs/cnd-handson.md)
 
+### Kubernetes The Hard Way
+
+[Kubernetes The Hard Way](https://github.com/kelseyhightower/kubernetes-the-hard-way) (Kelsey Hightower) を、niwakube の VM で進められる。
+Web UI の上のメニューの「Hard Way」から、資料が求める 4 台 (jumpbox / server / node-0 / node-1) を作る (API は `POST /api/kthw`)。
+
+- OS は資料の Debian 12 ではなく、最新の Debian 13 (trixie)。`scripts/host-setup.sh` が `images/debian-13.raw` を取ってくる
+  (cloud-hypervisor のときだけ。`DEBIAN_IMAGES=` で取らない)。nspawn のバックエンドでは作れない
+- 01 (4 台の用意) と、03 の下ごしらえ (4 台への root の SSH、jumpbox の root の鍵の配布、ホスト名、jumpbox の `/root/machines.txt`) は niwakube が済ませる。
+  ミニPC から `sudo ssh -i /var/lib/niwakube/ssh/id_ed25519 root@<jumpbox の IP>` で入り、02 から進める
+- 資料は英語。日本語訳 ([inductor/kubernetes-the-hard-way](https://github.com/inductor/kubernetes-the-hard-way)) は Kubernetes 1.21・GCP の旧版なので、手順は原典に合わせる
+- 詳しくは [docs/kthw.md](docs/kthw.md)
+
 ### Web UI のターミナル
 
 クラスタの画面の「ターミナル」を押すと、ブラウザの中でそのクラスタの kubeconfig を設定したシェルが開く
@@ -613,7 +628,7 @@ NFS サーバーは `host-setup.sh` が用意する (`/var/lib/niwakube/nfs` を
 | ワークフロー | 内容 |
 |---|---|
 | `CI` (`.github/workflows/ci.yml`) | `go vet` / `gofmt` / `go test -race` / shellcheck、linux/amd64・arm64 のバイナリをビルドして Artifacts に保存。`v*` のタグを push すると Release を作ってバイナリと `SHA256SUMS` を添付する (タグが main に入っているコミットを指していなければ、Release を作らずに失敗する) |
-| `E2E (KVM)` (`.github/workflows/e2e.yml`) | ランナーの `/dev/kvm` を使い (nested virtualization)、実際に VM を作って試す。`VM` ジョブは `test-vm.sh` と `scripts/e2e.sh`、`Cluster` と `nspawn` のジョブは `scripts/e2e-cluster.sh` で k3s・kubeadm・Talos のクラスタを作り、Deployment・Service・クラスタ内 DNS・LoadBalancer・PV まで確かめる。ワーカーのサイズと台数の変更、スナップショットは時間がかかるので `Cluster (k3s, cilium, runc)` だけで試す (`LIFECYCLE=1`) |
+| `E2E (KVM)` (`.github/workflows/e2e.yml`) | ランナーの `/dev/kvm` を使い (nested virtualization)、実際に VM を作って試す。`VM` ジョブは `test-vm.sh` と `scripts/e2e.sh`、`Cluster` と `nspawn` のジョブは `scripts/e2e-cluster.sh` で k3s・kubeadm・Talos のクラスタを作り、Deployment・Service・クラスタ内 DNS・LoadBalancer・PV まで確かめる。ワーカーのサイズと台数の変更、スナップショットは時間がかかるので `Cluster (k3s, cilium, runc)` だけで試す (`LIFECYCLE=1`)。`Kubernetes The Hard Way` のジョブは `scripts/e2e-kthw.sh` で Debian 13 の 4 台を作り、資料の 01〜03 の確認をそのまま動かす |
 
 E2E は実機でも同じスクリプトで試せる (`host-setup.sh` を済ませておくこと):
 
@@ -627,4 +642,8 @@ make e2e-cluster DISTRO=k3s
 
 ```bash
 make e2e-cluster DISTRO=k3s LIFECYCLE=1
+```
+
+```bash
+make e2e-kthw
 ```
