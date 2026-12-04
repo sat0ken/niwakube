@@ -3,6 +3,9 @@ package catalog
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,10 +15,11 @@ import (
 )
 
 type fakeKube struct {
-	mu      sync.Mutex
-	applied []string
-	deleted []string
-	objs    map[string]map[string]any
+	mu       sync.Mutex
+	applied  []string
+	deleted  []string
+	webhooks []string // DeleteWebhooksFor の Namespace
+	objs     map[string]map[string]any
 }
 
 func (f *fakeKube) Apply(_ context.Context, m string) error {
@@ -27,6 +31,13 @@ func (f *fakeKube) Apply(_ context.Context, m string) error {
 
 func (f *fakeKube) Get(_ context.Context, _, kind, ns, name string) (map[string]any, error) {
 	return f.objs[kind+"/"+ns+"/"+name], nil
+}
+
+func (f *fakeKube) DeleteWebhooksFor(_ context.Context, ns string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.webhooks = append(f.webhooks, ns)
+	return nil, nil
 }
 
 func (f *fakeKube) DeleteNamespace(_ context.Context, name string) error {
@@ -97,9 +108,34 @@ func TestCatalogValues(t *testing.T) {
 			}
 		}
 	}
-	argo, _ := Get("argo-cd")
-	if !strings.Contains(argo.Values(Env{CNI: "cilium"}), "LoadBalancer") || strings.Contains(argo.Values(Env{Distro: "kubeadm", CNI: "flannel"}), "LoadBalancer") {
-		t.Error("the Argo CD UI must be a LoadBalancer only where the cluster gives it an IP")
+	for _, id := range []string{"argo-cd", "headlamp"} {
+		a, _ := Get(id)
+		if !strings.Contains(a.Values(Env{CNI: "cilium"}), "LoadBalancer") || strings.Contains(a.Values(Env{Distro: "kubeadm", CNI: "flannel"}), "LoadBalancer") {
+			t.Errorf("the %s UI must be a LoadBalancer only where the cluster gives it an IP", id)
+		}
+	}
+	// k3s では、画面の Service を Traefik (80・443) と重ならない、画面ごとに違うポートにする
+	ports := map[int]string{}
+	for _, a := range Addons {
+		if a.UI == nil {
+			continue
+		}
+		p := a.UI.port(Env{Distro: "k3s"})
+		if p == 80 || p == 443 || ports[p] != "" {
+			t.Errorf("%s: port %d on k3s conflicts (%s)", a.ID, p, ports[p])
+		}
+		ports[p] = a.ID
+		if !strings.Contains(a.Values(Env{Distro: "k3s", CNI: "flannel"}), fmt.Sprint(p)) {
+			t.Errorf("%s: the k3s values do not set the port %d", a.ID, p)
+		}
+		if a.UI.port(Env{Distro: "kubeadm"}) != a.UI.Port {
+			t.Errorf("%s: port on kubeadm", a.ID)
+		}
+	}
+	eg, _ := Get("envoy-gateway")
+	var crds map[string]any
+	if err := yaml.UnmarshalStrict([]byte(eg.crds.Values), &crds); err != nil {
+		t.Errorf("envoy-gateway CRD values: %v", err)
 	}
 	if _, err := Get("nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown addon: %v", err)
@@ -125,7 +161,7 @@ func TestListStatus(t *testing.T) {
 	if s := by["cert-manager"]; s.State != "installed" || s.Version != "v1.19.1" || !s.Available {
 		t.Errorf("cert-manager: %+v", s)
 	}
-	if s := by["argo-cd"]; s.State != "installed" || s.Version != "9.1.0" || s.URL != "http://172.30.1.100" {
+	if s := by["argo-cd"]; s.State != "installed" || s.Version != "9.1.0" || s.URL != "http://172.30.1.100:8080" { // k3s では Traefik と重ならないポート
 		t.Errorf("argo-cd: %+v", s)
 	}
 	if s := by["metrics-server"]; s.Available || !strings.Contains(s.Reason, "k3s") || s.State != "" {
@@ -199,6 +235,10 @@ func TestInstallAndUninstall(t *testing.T) {
 	if strings.Join(k.deleted, ",") != "argocd" {
 		t.Errorf("deleted namespaces: %v", k.deleted)
 	}
+	// 残った webhook の設定を片付けるのも、kube-system 以外だけ
+	if strings.Join(k.webhooks, ",") != "argocd" {
+		t.Errorf("webhook cleanup: %v", k.webhooks)
+	}
 
 	// 失敗したら理由を覚えておき、次の操作はできる
 	h.fail = errors.New("exit status 1")
@@ -219,6 +259,52 @@ func TestInstallAndUninstall(t *testing.T) {
 	wait(t, m, "demo")
 }
 
+// OCI の chart は --repo を付けずに参照で渡し、大きな CRD は helm template して先に apply する
+func TestInstallOCIWithCRDs(t *testing.T) {
+	ctx := context.Background()
+	h := &fakeHelm{list: "[]"}
+	k := &fakeKube{}
+	m := newManager(Env{Distro: "kubeadm", CNI: "cilium", Ready: true}, h, k)
+	if err := m.Install(ctx, "demo", "envoy-gateway"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, m, "demo")
+	if len(h.calls) != 2 {
+		t.Fatalf("helm calls: %v", h.calls)
+	}
+	tmpl, up := strings.Join(h.calls[0], " "), strings.Join(h.calls[1], " ")
+	if !strings.HasPrefix(tmpl, "template envoy-gateway-crds oci://docker.io/envoyproxy/gateway-crds-helm --values ") {
+		t.Errorf("template args: %s", tmpl)
+	}
+	if !strings.HasPrefix(up, "upgrade --install envoy-gateway oci://docker.io/envoyproxy/gateway-helm --namespace envoy-gateway-system ") {
+		t.Errorf("upgrade args: %s", up)
+	}
+	if strings.Contains(tmpl+up, "--repo") {
+		t.Error("an OCI chart must not be given --repo")
+	}
+	// Namespace、helm template の出力 (fakeHelm は "ok" を返す) の順に apply する
+	if len(k.applied) != 2 || !strings.Contains(k.applied[0], "kind: Namespace") || k.applied[1] != "ok" {
+		t.Errorf("applied: %q", k.applied)
+	}
+
+	// CRD を入れられなければ、helm upgrade はしない
+	h2 := &fakeHelm{list: "[]", fail: errors.New("exit status 1")}
+	m = newManager(Env{Distro: "kubeadm", CNI: "cilium", Ready: true}, h2, &fakeKube{})
+	if err := m.Install(ctx, "demo", "envoy-gateway"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, m, "demo")
+	if len(h2.calls) != 1 {
+		t.Errorf("helm calls after a failed template: %v", h2.calls)
+	}
+	sts, _ := m.List(ctx, "demo")
+	for _, s := range sts {
+		if s.ID == "envoy-gateway" && (s.State != "failed" || !strings.Contains(s.Error, "helm template gateway-crds-helm")) {
+			t.Errorf("state: %+v", s)
+		}
+	}
+}
+
 func TestNoHelm(t *testing.T) {
 	m := NewManager(context.Background(), "", func(context.Context, string) (*Target, error) {
 		return &Target{Env: Env{Distro: "kubeadm", CNI: "cilium", Ready: true}, Kube: &fakeKube{}}, nil
@@ -233,5 +319,26 @@ func TestNoHelm(t *testing.T) {
 	}
 	if sts[0].Available || !strings.Contains(sts[0].Reason, "helm") {
 		t.Errorf("status without helm: %+v", sts[0])
+	}
+}
+
+// helm template の出力には、OCI の chart を取ったときの stderr ("Pulled: ...") を混ぜない
+func TestHelmStdoutSplitsStderr(t *testing.T) {
+	dir := t.TempDir()
+	helm := filepath.Join(dir, "helm")
+	script := "#!/bin/sh\necho 'Pulled: docker.io/envoyproxy/gateway-crds-helm:v1.9.1' >&2\necho 'Digest: sha256:00' >&2\necho 'kind: CustomResourceDefinition'\n"
+	if err := os.WriteFile(helm, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{Helm: helm, Dir: dir}
+	out, errOut, err := m.helmStdout(context.Background(), "kubeconfig", "template", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != "kind: CustomResourceDefinition\n" || !strings.Contains(string(errOut), "Pulled:") {
+		t.Errorf("stdout %q stderr %q", out, errOut)
+	}
+	if out, _ := m.helm(context.Background(), "kubeconfig", "upgrade"); !strings.Contains(string(out), "Pulled:") || !strings.Contains(string(out), "kind:") {
+		t.Errorf("combined output: %q", out)
 	}
 }

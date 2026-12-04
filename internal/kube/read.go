@@ -113,3 +113,40 @@ func (c *Client) CanI(ctx context.Context, user string, groups []string, verb, g
 	allowed, _, err := unstructured.NestedBool(out.Object, "status", "allowed")
 	return allowed, err
 }
+
+var webhookGVRs = []schema.GroupVersionResource{
+	{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"},
+	{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingwebhookconfigurations"},
+}
+
+// DeleteWebhooksFor は、Namespace ns の Service を呼ぶ webhook の設定 (ValidatingWebhookConfiguration、
+// MutatingWebhookConfiguration) を消し、消したものの名前を返す。アドオンを外したあと、helm の外で
+// 作られて残った webhook (呼び先の Service はもう無い) を片付けるのに使う。
+func (c *Client) DeleteWebhooksFor(ctx context.Context, ns string) ([]string, error) {
+	var deleted []string
+	for _, gvr := range webhookGVRs {
+		l, err := c.dyn.Resource(gvr).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return deleted, err
+		}
+		for _, cfg := range l.Items {
+			hooks, _, _ := unstructured.NestedSlice(cfg.Object, "webhooks")
+			calls := false
+			for _, h := range hooks {
+				hm, _ := h.(map[string]any)
+				if svcNS, _, _ := unstructured.NestedString(hm, "clientConfig", "service", "namespace"); svcNS == ns {
+					calls = true
+				}
+			}
+			if !calls {
+				continue
+			}
+			err := c.dyn.Resource(gvr).Delete(ctx, cfg.GetName(), metav1.DeleteOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return deleted, err
+			}
+			deleted = append(deleted, cfg.GetName())
+		}
+	}
+	return deleted, nil
+}

@@ -405,7 +405,8 @@ curl -s -X POST localhost:8080/api/clusters/demo/snapshots/before-upgrade/restor
 
 クラスタの画面の「アドオン」から、よく使うものをボタン 1 つで入れられる。niwakubed がミニPC の helm を
 クラスタの admin の kubeconfig で動かし、上流の Helm chart のそのときの最新を入れる (`helm upgrade --install --wait`)。
-もう一度押すと最新の chart に上げ、「外す」で `helm uninstall` して Namespace も消す。
+もう一度押すと最新の chart に上げ、「外す」で `helm uninstall` して、Namespace と、その Namespace の Service を呼ぶ
+webhook の設定 (helm の外でアドオンが作り、残ったもの) も消す。
 
 | アドオン | Namespace | メモリの目安 | niwakube での設定 |
 |---|---|---|---|
@@ -413,12 +414,17 @@ curl -s -X POST localhost:8080/api/clusters/demo/snapshots/before-upgrade/restor
 | cert-manager | cert-manager | 200 MiB | CRD も入れる |
 | Argo CD | argocd | 1 GiB | 画面を http で出し、LoadBalancer の IP を付ける (Cilium / k3s) |
 | kube-prometheus-stack | monitoring | 2 GiB | Grafana に LoadBalancer の IP を付ける。ほかの Namespace の ServiceMonitor も集める。Namespace を privileged にする (node-exporter) |
+| Headlamp | headlamp | 128 MiB | 画面に LoadBalancer の IP を付ける。ログインのトークンは `kubectl -n headlamp create token headlamp` |
+| Envoy Gateway | envoy-gateway-system | 512 MiB | Gateway API (experimental) と Envoy Gateway の CRD は、大きくて helm のリリースに入らないので、`gateway-crds-helm` を template して server-side apply で入れる |
+| Kyverno | kyverno | 512 MiB | 外すときに Kyverno を止めて webhook を消させる (`webhooksCleanup`)。cleanup-controller の webhook の設定は残るので niwakube が消す |
+| External Secrets Operator | external-secrets | 256 MiB | CRD も入れる |
 
 - ホストに helm が要る (`scripts/host-setup.sh` で入る)。helm のキャッシュは `<データディレクトリ>/helm`
-- 画面のあるもの (Argo CD、Grafana) は、LoadBalancer の IP の URL をカードに出す。ミニPC から開け、LAN からは「ポートの転送」で届く。
-  初期パスワードの取り方はカードの「使い方」にある
+- 画面のあるもの (Argo CD、Grafana、Headlamp) は、LoadBalancer の IP の URL をカードに出す。ミニPC から開け、LAN からは「ポートの転送」で届く。
+  初期パスワードの取り方はカードの「使い方」にある。k3s では Traefik が 80・443 番を使っているので、Argo CD は 8080、Grafana は 3000、
+  Headlamp は 4466 番で出す
 - ハンズオン用のクラスタ (`cnd-handson`) では使えない (ハンズオンの手順で入れるため)
-- 外しても CRD は残る (cert-manager、Argo CD、Prometheus Operator の CRD)
+- 外しても CRD は残る (cert-manager、Argo CD、Prometheus Operator、Gateway API と Envoy Gateway の CRD)
 
 | メソッド | パス | 説明 |
 |---|---|---|
