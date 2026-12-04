@@ -822,29 +822,27 @@ YAML
       kyverno)
         # ラベルの無い ConfigMap を拒否するポリシーで、拒否されることと、ラベルがあれば通ることを確かめる
         k apply -f - >/dev/null <<'YAML'
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
   name: e2e-require-team
 spec:
-  background: false
-  rules:
-    - name: require-team
-      match:
-        any:
-          - resources:
-              kinds: [ConfigMap]
-              namespaces: [default]
-              names: ["kyverno-e2e-*"]
-      validate:
-        failureAction: Enforce
-        message: "the label team is required"
-        pattern:
-          metadata:
-            labels:
-              team: "?*"
+  validationActions: [Deny]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [configmaps]
+  matchConditions:
+    - name: e2e-only
+      expression: "object.metadata.name.startsWith('kyverno-e2e-')"
+  validations:
+    - expression: "has(object.metadata.labels) && 'team' in object.metadata.labels"
+      message: "the label team is required"
 YAML
-        k wait --for=condition=Ready clusterpolicy/e2e-require-team --timeout=180s >/dev/null || die "Kyverno のポリシーが Ready になりません"
+        k wait --for=jsonpath='{.status.conditionStatus.ready}'=true validatingpolicy.policies.kyverno.io/e2e-require-team --timeout=180s >/dev/null ||
+          { k get validatingpolicy.policies.kyverno.io/e2e-require-team -o yaml; die "Kyverno のポリシーが Ready になりません"; }
         denied=""
         for _ in $(seq 1 24); do
           if out=$(k -n default create configmap kyverno-e2e-denied 2>&1); then
@@ -857,7 +855,7 @@ YAML
         [[ -n $denied ]] || die "Kyverno のポリシーで拒否されません: $out"
         k -n default create configmap kyverno-e2e-ok --dry-run=client -o yaml | k label --local -f - team=e2e -o yaml | k apply -f - >/dev/null || die "ラベルのある ConfigMap が拒否されます"
         k -n default delete configmap kyverno-e2e-ok >/dev/null
-        k delete clusterpolicy e2e-require-team >/dev/null
+        k delete validatingpolicy.policies.kyverno.io/e2e-require-team >/dev/null
         echo "    ポリシーでの拒否: OK"
         ;;
       external-secrets)

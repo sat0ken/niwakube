@@ -224,7 +224,8 @@ grafana:
 		Description: "ポリシーエンジン。YAML で書いたポリシーで、リソースを検証 (拒否)・書き換え・生成する (ラベルを必須にする、特権コンテナを禁止するなど)",
 		Repo:        "https://kyverno.github.io/kyverno/", Chart: "kyverno",
 		Namespace: "kyverno", Release: "kyverno", MemoryMiB: 512,
-		Usage: "ClusterPolicy を作ると、リソースの作成・更新を確かめます (validate.failureAction: Enforce で拒否、Audit なら PolicyReport に記録するだけ)。" +
+		Usage: "ValidatingPolicy (CEL で条件を書く) を作ると、リソースの作成・更新を確かめます (validationActions: [Deny] で拒否、[Audit] なら PolicyReport に記録するだけ)。" +
+			"v1.20 から、以前の ClusterPolicy (kyverno.io/v1) は新しく作れません。" +
 			"外すときは Kyverno の webhook も消すので、外したあとにポリシーで止まることはありません。",
 		// 外すときに、Kyverno が作った webhook の設定を消す (残ると、API サーバーへの書き込みが止まる)
 		values: func(Env) string { return "webhooksCleanup:\n  enabled: true\n" },
