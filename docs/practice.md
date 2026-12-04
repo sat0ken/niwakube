@@ -1,6 +1,6 @@
-# 練習問題 (CKA / CKAD / トラブルシューティング)
+# 練習問題 (CKA / CKAD / CKS / トラブルシューティング)
 
-niwakube のクラスタで CKA / CKAD の練習をする機能。Web UI の「練習」から使う。
+niwakube のクラスタで CKA / CKAD / CKS の練習をする機能。Web UI の「練習」から使う。
 トラブルシューティングの課題 (`exam: トラブルシューティング`) は、`nodeSetup` でクラスタをわざと壊し、直ったことを採点する。
 
 - 問題は `internal/practice/problems/<id>.yaml` に 1 問 1 ファイルで書き、niwakubed に埋め込む
@@ -36,7 +36,7 @@ niwakube のクラスタで CKA / CKAD の練習をする機能。Web UI の「�
 
 ```yaml
 id: ckad-readiness-probe        # ファイル名と同じ。英小文字・数字・-
-exam: CKAD                      # CKA | CKAD | トラブルシューティング
+exam: CKAD                      # CKA | CKAD | CKS | トラブルシューティング
 domain: アプリの監視と保守        # カリキュラムの分野
 title: Deployment に readinessProbe を付ける
 weight: 6                       # 配点
@@ -135,3 +135,15 @@ checks:
 - 症状がすぐ出ないもの (NotReady は 40 秒ほど、DiskPressure が戻るのは 5 分ほど) は、問題文に待ち時間を書く
 - 採点は「直ったこと」(Ready、Pod が動く、名前が引ける) と「原因を取り除いたこと」(サービスが enabled、ファイルが無い、ルールが無い) の両方を見る
 - ノードで動かすスクリプトは `go test ./internal/practice/` が bash の文法を確かめる
+
+## CKS の問題を書くとき
+
+- クラスタ全体のオブジェクト (ClusterRoleBinding、ValidatingAdmissionPolicy、RuntimeClass) は Namespace と一緒に消えない。
+  前回の解答を `nodeSetup` で消すか、`setup` で作り直す
+- kube-apiserver のマニフェストを書き換える手順は、kube-apiserver のコンテナが入れ替わり、`/readyz` が続けて応えるまで待つ
+  (`go test ./internal/practice/` が確かめる)。待たないと、続く手順や次の問題の出題が API サーバーに届かない
+- マニフェストの YAML を書き換えるときは python3 の yaml (cloud-init が使うので Ubuntu のノードに入っている) で読み書きし、
+  manifests の外に書いてから置き換える (manifests の中の一時ファイルも static Pod として読まれる)
+- 元に戻すと壊れる変更 (Secret の暗号化を外すと、暗号化した Secret が読めなくなる) は `resetSnapshot: true` にする
+- 守りの設定は、設定ファイルの中身より「実際に効いているか」で採点する (匿名で叩くと 401、`--dry-run=server` で拒否される、
+  監査ログに残る、etcd の値が `k8s:enc:` で始まる、など)

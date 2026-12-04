@@ -1,0 +1,127 @@
+id: cks-apparmor
+exam: CKS
+domain: システムの堅牢化
+title: AppArmor のプロファイルで書き込みを禁じる
+weight: 7
+requires: kubeadm
+namespaces: [apparmor]
+setup: |
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: apparmor
+nodeSetup:
+  # ワーカーにプロファイルのファイルを置く (読み込まない)。前回読み込んだものは外す
+  - node: worker
+    run: |
+      set -e
+      P=/etc/apparmor.d/k8s-deny-write
+      if sudo grep -q '^k8s-deny-write ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+        sudo apparmor_parser -R "$P" 2>/dev/null || echo -n k8s-deny-write | sudo tee /sys/kernel/security/apparmor/.remove >/dev/null
+      fi
+      sudo tee "$P" >/dev/null <<'EOF'
+      #include <tunables/global>
+
+      profile k8s-deny-write flags=(attach_disconnected) {
+        #include <abstractions/base>
+
+        file,
+
+        # シグナルは制限しない。書かないと、シグナルを制限する AppArmor (Ubuntu 24.04 以降) では
+        # コンテナランタイム (crun / runc にもプロファイルがある) が止めるシグナルを受け取れず、Pod が止まらない
+        signal,
+
+        # すべてのファイルへの書き込みを禁じる
+        deny /** w,
+      }
+      EOF
+task: |
+  ワーカーの /etc/apparmor.d/k8s-deny-write に、ファイルへの書き込みを禁じる AppArmor のプロファイルがあります (まだ読み込まれていません)。
+  ワーカーには ssh worker で入れます。
+
+  1. ワーカーで、このプロファイル (名前は k8s-deny-write) をカーネルに読み込む (enforce モード)
+  2. Namespace apparmor に、次の Pod writer を作る
+     - イメージ registry.k8s.io/e2e-test-images/busybox:1.36.1-1、コマンド sleep 86400
+     - ワーカーで動かす (ノードの名前は kubectl get nodes で確かめる)
+     - コンテナにプロファイル k8s-deny-write を当てる (securityContext の appArmorProfile を使う)
+checks:
+  - description: ワーカーにプロファイルが読み込まれている
+    node: worker
+    run: |
+      sudo grep -q '^k8s-deny-write (enforce)' /sys/kernel/security/apparmor/profiles
+  - description: writer がワーカーで Ready
+    apiVersion: v1
+    kind: Pod
+    namespace: apparmor
+    name: writer
+    jsonpath: '{.spec.nodeName}/{.status.conditions[?(@.type=="Ready")].status}'
+    equals: '{{worker}}/True'
+  - description: writer のコンテナにプロファイルが当たっている
+    node: cp
+    run: |
+      sudo kubectl --kubeconfig /etc/kubernetes/admin.conf -n apparmor exec writer -- cat /proc/1/attr/current | grep -q '^k8s-deny-write'
+  - description: writer のコンテナはファイルを書けない
+    node: cp
+    run: |
+      sudo kubectl --kubeconfig /etc/kubernetes/admin.conf -n apparmor exec writer -- true || exit 1
+      ! sudo kubectl --kubeconfig /etc/kubernetes/admin.conf -n apparmor exec writer -- touch /tmp/x 2>/dev/null
+hint: |
+  プロファイルは apparmor_parser で読み込みます (-r は読み込み直し)。読み込まれているものは sudo aa-status で見られます。
+  Pod では spec.securityContext.appArmorProfile (Pod 全体) か spec.containers[].securityContext.appArmorProfile (コンテナごと) に
+  type: Localhost と localhostProfile: <プロファイル名> を書きます。プロファイルは Pod が載るノードに読み込まれている必要があります。
+  ワーカーで動かすには spec.nodeName か nodeSelector (kubernetes.io/hostname) を使います。
+solution: |
+  ssh worker
+  sudo apparmor_parser -r /etc/apparmor.d/k8s-deny-write
+  sudo aa-status | grep k8s-deny-write          → enforce のプロファイルに出る
+  exit
+
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: writer
+    namespace: apparmor
+  spec:
+    nodeName: <ワーカーのノード名>
+    containers:
+      - name: writer
+        image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+        command: ["sleep", "86400"]
+        securityContext:
+          appArmorProfile:
+            type: Localhost
+            localhostProfile: k8s-deny-write
+
+  確かめる:
+    kubectl -n apparmor exec writer -- cat /proc/1/attr/current   → k8s-deny-write (enforce)
+    kubectl -n apparmor exec writer -- touch /tmp/x              → Permission denied
+
+  プロファイルが読み込まれていないノードに載ると、Pod は Blocked (CreateContainerError) になります。
+  自分でプロファイルを書くときは、シグナルを受け取れるように signal の規則を入れます。無いと、コンテナランタイムからの
+  停止のシグナルが届かず、Pod を消しても Terminating のまま止まりません。
+  以前は annotation (container.apparmor.security.beta.kubernetes.io/<コンテナ名>) で指定していましたが、
+  Kubernetes 1.30 からは securityContext の appArmorProfile を使います。
+answerRun:
+  # プロファイルを読み込んでから Pod を作る (先に作ると、コンテナを作れずに待たされる)
+  - node: worker
+    run: |
+      sudo apparmor_parser -r /etc/apparmor.d/k8s-deny-write
+  - node: cp
+    run: |
+      sudo kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f - >/dev/null <<'EOF'
+      apiVersion: v1
+      kind: Pod
+      metadata:
+        name: writer
+        namespace: apparmor
+      spec:
+        nodeName: {{worker}}
+        containers:
+          - name: writer
+            image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+            command: ["sleep", "86400"]
+            securityContext:
+              appArmorProfile:
+                type: Localhost
+                localhostProfile: k8s-deny-write
+      EOF

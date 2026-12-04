@@ -41,7 +41,7 @@ type Options struct {
 	UI http.Handler
 	// Terminal は Web UI のターミナル。nil ならターミナルは使えない (501)
 	Terminal *terminal.Manager
-	// Practice は CKA / CKAD の練習問題。nil なら使えない (501)
+	// Practice は CKA / CKAD / CKS の練習問題。nil なら使えない (501)
 	Practice *practice.Service
 	// Cache はコンテナイメージのキャッシュ。nil なら使えない (501)
 	Cache *regcache.Cache
@@ -87,7 +87,7 @@ func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts
 //	GET    /api/cache                           コンテナイメージのキャッシュの大きさと使われ方
 //	DELETE /api/cache                           キャッシュを空にする
 //	POST   /api/cache/prune                     いま自動の削除を動かす (使われていないもの、上限、ディスクの空き)
-//	GET    /api/practice/problems[?cluster=demo] CKA / CKAD の練習問題の一覧 (cluster を付けると出せるかも返す)
+//	GET    /api/practice/problems[?cluster=demo] CKA / CKAD / CKS の練習問題の一覧 (cluster を付けると出せるかも返す)
 //	GET    /api/practice/problems/{id}          問題文・ヒント・解説
 //	POST   /api/practice/problems/{id}/setup    {"cluster":"demo"} 問題の Namespace を作り直して出題する
 //	POST   /api/practice/problems/{id}/check    {"cluster":"demo"} クラスタの状態で採点する
