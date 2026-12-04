@@ -24,6 +24,7 @@ import (
 	"github.com/sat0ken/niwakube/internal/backend/ch"
 	"github.com/sat0ken/niwakube/internal/backend/fake"
 	"github.com/sat0ken/niwakube/internal/backend/nspawn"
+	"github.com/sat0ken/niwakube/internal/catalog"
 	"github.com/sat0ken/niwakube/internal/cluster"
 	"github.com/sat0ken/niwakube/internal/distro"
 	"github.com/sat0ken/niwakube/internal/distro/k3s"
@@ -285,6 +286,31 @@ func run() error {
 		os.Exit(1)
 	}
 
+	// あとから入れるアドオンのカタログ。ホストの helm を、クラスタの admin の kubeconfig で動かす
+	helmDir := filepath.Join(*dataDir, "helm")
+	if err := os.MkdirAll(helmDir, 0o700); err != nil {
+		return fmt.Errorf("helm dir: %w", err)
+	}
+	addonCatalog := catalog.NewManager(ctx, helmDir, func(ctx context.Context, name string) (*catalog.Target, error) {
+		c, err := clusters.Get(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		kc, err := clusters.Kubeconfig(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		k, err := kube.New(kc)
+		if err != nil {
+			return nil, err
+		}
+		env := catalog.Env{Distro: c.Distro, CNI: c.CNI, Profile: c.Profile, Ready: c.Status.Phase == "ready"}
+		return &catalog.Target{Env: env, Kubeconfig: kc, Kube: k}, nil
+	})
+	if addonCatalog.Helm == "" {
+		log.Info("the addon catalog needs helm on the host (not found)")
+	}
+
 	// ホスト再起動後などに、起動しているはずの VM を起動し直す
 	go func() {
 		svc.Reconcile(ctx)
@@ -324,6 +350,7 @@ func run() error {
 			Practice:     drills,
 			Cache:        cache,
 			Handson:      hs,
+			Catalog:      addonCatalog,
 			Auth:         authn,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,

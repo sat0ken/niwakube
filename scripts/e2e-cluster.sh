@@ -6,7 +6,7 @@
 #
 # 前提: scripts/host-setup.sh を実行済みであること。
 # 環境変数: DISTRO (既定 k3s), CNI (cilium), RUNTIME (既定のランタイム、runc), RUNTIMES (追加で入れるもの、空白区切り),
-#           LIFECYCLE (1 でサイズ・台数の変更とスナップショットも), NAME (e2ek), CLUSTER_TIMEOUT (900), LISTEN (127.0.0.1:18081)
+#           LIFECYCLE (1 でサイズ・台数の変更とスナップショットも), ADDONS (アドオンのカタログから入れるもの), NAME (e2ek), CLUSTER_TIMEOUT (900), LISTEN (127.0.0.1:18081)
 set -euo pipefail
 
 BIN=${1:?usage: $0 path/to/niwakubed}
@@ -18,6 +18,8 @@ RUNTIME=${RUNTIME:-runc}
 RUNTIMES=${RUNTIMES:-}
 # LIFECYCLE=1 なら、ワーカーのサイズの変更・台数の変更・スナップショットも試す (時間がかかるので CI では 1 ジョブだけ)
 LIFECYCLE=${LIFECYCLE:-}
+# ADDONS はアドオンのカタログから入れて確かめるもの (空白区切り。最後のものは外すことも確かめる)
+ADDONS=${ADDONS:-}
 # PROFILE=cnd-handson なら、CloudNative Days のハンズオン用のクラスタ (Envoy Gateway・Cilium Ingress・ポートの転送) を試す
 PROFILE=${PROFILE:-}
 NAME=${NAME:-e2ek}
@@ -649,6 +651,103 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$API/clusters/$NAME/sna
 [[ ! -e $NIWAKUBE_DIR/snapshots/$NAME/e2e ]] || die "スナップショットのファイルが残っています"
 
 fi # LIFECYCLE
+
+# --- アドオンのカタログ: ADDONS のアドオンを入れて動くことを確かめ、最後に 1 つ外す ---
+if [[ -n ${ADDONS:-} ]]; then
+  addon() { curl -fs "$API/clusters/$NAME/addons" | jq -c --arg id "$1" '.[] | select(.id == $id)'; }
+  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/clusters/$NAME/addons/no-such-addon")
+  [[ $code == 404 ]] || die "無いアドオンで 404 になりません: $code"
+  for id in $ADDONS; do
+    log "アドオン $id を入れる"
+    start=$SECONDS
+    code=$(curl -s -o "$LOG_DIR/addon.json" -w '%{http_code}' -X POST "$API/clusters/$NAME/addons/$id")
+    [[ $code == 202 ]] || die "$id: 入れられません: $code $(cat "$LOG_DIR/addon.json")"
+    while :; do
+      st=$(addon "$id")
+      case $(jq -r .state <<<"$st") in
+        installed) break ;;
+        failed) die "$id: 失敗しました: $(jq -r .error <<<"$st")" ;;
+      esac
+      (( SECONDS - start > 1200 )) && die "$id: 1200s のうちに入りません: $st"
+      sleep 10
+    done
+    echo "    $id: chart $(jq -r .version <<<"$st") ($((SECONDS - start))s)"
+    url=$(jq -r '.url // ""' <<<"$st")
+    case $id in
+      metrics-server)
+        ok=""
+        for _ in $(seq 1 36); do k top nodes >"$LOG_DIR/top.txt" 2>&1 && { ok=1; break; }; sleep 5; done
+        [[ -n $ok ]] || { cat "$LOG_DIR/top.txt"; die "metrics-server を入れても kubectl top nodes が使えません"; }
+        echo "    kubectl top nodes: OK"
+        ;;
+      cert-manager)
+        k apply -f - >/dev/null <<'YAML'
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: e2e-selfsigned
+  namespace: default
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: e2e-cert
+  namespace: default
+spec:
+  secretName: e2e-cert-tls
+  dnsNames: ["e2e.example.com"]
+  issuerRef:
+    name: e2e-selfsigned
+YAML
+        k wait --for=condition=Ready certificate/e2e-cert --timeout=180s >/dev/null || die "cert-manager で証明書が発行されません"
+        k get secret e2e-cert-tls -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -subject >/dev/null || die "証明書の Secret がありません"
+        k delete certificate e2e-cert >/dev/null
+        k delete issuer e2e-selfsigned >/dev/null
+        k delete secret e2e-cert-tls --ignore-not-found >/dev/null
+        echo "    自己署名の証明書の発行: OK"
+        ;;
+      argo-cd)
+        if [[ $CNI == cilium || $DISTRO == k3s ]]; then
+          [[ -n $url ]] || die "Argo CD の画面の URL がありません: $st"
+          curl -fsS --max-time 10 "$url/healthz" | grep -q ok || die "Argo CD の画面 ($url) に届きません"
+          echo "    $url/healthz: OK"
+        fi
+        ;;
+      kube-prometheus-stack)
+        nodes=$(k get nodes --no-headers | wc -l)
+        ready=$(k -n monitoring get daemonset -l app.kubernetes.io/name=prometheus-node-exporter -o jsonpath='{.items[0].status.numberReady}')
+        [[ $ready == "$nodes" ]] || die "node-exporter が全ノードで動いていません ($ready / $nodes)"
+        if [[ $CNI == cilium || $DISTRO == k3s ]]; then
+          [[ -n $url ]] || die "Grafana の画面の URL がありません: $st"
+          curl -fsS --max-time 10 "$url/api/health" | grep -q '"database"' || die "Grafana ($url) に届きません"
+          echo "    $url/api/health: OK"
+        fi
+        echo "    node-exporter: $ready / $nodes"
+        ;;
+    esac
+  done
+  # 最後のアドオンを外す (Namespace も消える)
+  id=${ADDONS##* }
+  ns=$(addon "$id" | jq -r .namespace)
+  log "アドオン $id を外す"
+  code=$(curl -s -o "$LOG_DIR/addon.json" -w '%{http_code}' -X DELETE "$API/clusters/$NAME/addons/$id")
+  [[ $code == 202 ]] || die "$id: 外せません: $code $(cat "$LOG_DIR/addon.json")"
+  start=$SECONDS
+  while :; do
+    st=$(addon "$id")
+    [[ $(jq -r .state <<<"$st") == "" ]] && break
+    [[ $(jq -r .state <<<"$st") == failed ]] && die "$id: 外すのに失敗しました: $(jq -r .error <<<"$st")"
+    (( SECONDS - start > 600 )) && die "$id: 600s のうちに外れません: $st"
+    sleep 5
+  done
+  if [[ $ns != kube-system ]]; then
+    for _ in $(seq 1 60); do k get namespace "$ns" >/dev/null 2>&1 || break; sleep 5; done
+    k get namespace "$ns" >/dev/null 2>&1 && die "$id: Namespace $ns が消えません"
+  fi
+  echo "    $id: 外れました ($((SECONDS - start))s)"
+fi
 
 log "クラスタを削除"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$API/clusters/$NAME")
