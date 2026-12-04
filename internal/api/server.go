@@ -19,6 +19,7 @@ import (
 	"github.com/sat0ken/niwakube/internal/handson"
 	"github.com/sat0ken/niwakube/internal/ipam"
 	"github.com/sat0ken/niwakube/internal/machine"
+	"github.com/sat0ken/niwakube/internal/metrics"
 	"github.com/sat0ken/niwakube/internal/practice"
 	"github.com/sat0ken/niwakube/internal/regcache"
 	"github.com/sat0ken/niwakube/internal/store"
@@ -52,6 +53,8 @@ type Options struct {
 	Catalog *catalog.Manager
 	// Auth はログイン (Google / GitHub) と API トークン。nil ならログインなし (今までどおり)
 	Auth *auth.Authenticator
+	// Metrics はホストとノードのリソースの使用量の履歴。nil なら使えない (501)
+	Metrics *metrics.Collector
 }
 
 func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts ...Options) *Server {
@@ -70,6 +73,7 @@ func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts
 //	GET    /                         Web UI
 //	GET    /healthz
 //	GET    /api/host                 ホストの CPU / メモリ / ディスクと、VM に割り当てたリソース
+//	GET    /api/metrics              ホストとノードの使用量の履歴 (?range=1h|6h|24h|7d&cluster=<名前>)
 //	GET    /api/backends
 //	GET    /api/vms
 //	POST   /api/vms
@@ -122,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /api/host", s.hostInfo)
+	mux.HandleFunc("GET /api/metrics", s.metricsHistory)
 	mux.HandleFunc("GET /api/backends", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, s.svc.Backends())
 	})

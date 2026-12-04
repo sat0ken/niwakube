@@ -34,6 +34,7 @@ import (
 	"github.com/sat0ken/niwakube/internal/ipam"
 	"github.com/sat0ken/niwakube/internal/kube"
 	"github.com/sat0ken/niwakube/internal/machine"
+	"github.com/sat0ken/niwakube/internal/metrics"
 	"github.com/sat0ken/niwakube/internal/netx"
 	"github.com/sat0ken/niwakube/internal/nodeexec"
 	"github.com/sat0ken/niwakube/internal/practice"
@@ -311,6 +312,28 @@ func run() error {
 		log.Info("the addon catalog needs helm on the host (not found)")
 	}
 
+	// ホストとノードのリソースの使用量。10 秒ごとに読み、7 日分を data-dir に書き出しておく
+	usage := metrics.New(metrics.Config{
+		File: filepath.Join(*dataDir, "metrics", "metrics.json.gz"),
+		Log:  log,
+		Machines: func(ctx context.Context) ([]metrics.Machine, error) {
+			ms, err := st.ListMachines(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]metrics.Machine, 0, len(ms))
+			for _, m := range ms {
+				out = append(out, metrics.Machine{Name: m.Name, Cluster: m.Cluster, Role: m.Role, CPUs: m.CPUs, MemoryMiB: m.MemoryMiB})
+			}
+			return out, nil
+		},
+	})
+	usageDone := make(chan struct{})
+	go func() {
+		usage.Run(ctx)
+		close(usageDone)
+	}()
+
 	// ホスト再起動後などに、起動しているはずの VM を起動し直す
 	go func() {
 		svc.Reconcile(ctx)
@@ -352,6 +375,7 @@ func run() error {
 			Handson:      hs,
 			Catalog:      addonCatalog,
 			Auth:         authn,
+			Metrics:      usage,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -370,7 +394,13 @@ func run() error {
 		log.Info("shutting down (VMs keep running)")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutdownCtx)
+		err := srv.Shutdown(shutdownCtx)
+		// 使用量の履歴をファイルに書き出し終わるのを待つ
+		select {
+		case <-usageDone:
+		case <-shutdownCtx.Done():
+		}
+		return err
 	}
 	return nil
 }

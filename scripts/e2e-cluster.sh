@@ -219,6 +219,15 @@ k rollout status deployment/hello --timeout=300s
 cache=$(curl -fs "$API/cache")
 echo "    イメージのキャッシュ: $(jq -c '{blobs, manifests, bytes, blobHits, blobMisses, manifestHits, manifestMisses}' <<<"$cache")"
 (( $(jq '.blobs' <<<"$cache") > 0 )) || die "ノードがイメージのキャッシュを使っていません"
+
+# --- リソースの使用量: ホストと、クラスタの全ノードの cgroup が読めていること ---
+log "リソースの使用量 (ホストの /proc とノードの cgroup)"
+metrics=$(curl -fs "$API/metrics?range=1h&cluster=$NAME") || die "使用量の履歴を取れません"
+jq -c '{host: .current, nodes: [.nodes[] | {name, cpu: .current.cpu, memMiB: .current.mem, points: (.points | length)}]}' <<<"$metrics"
+jq -e '.current.mem > 0' <<<"$metrics" >/dev/null || die "ホストの使用量が読めていません"
+nodes_total=$(curl -fs "$API/clusters/$NAME" | jq '.machines | length')
+nodes_read=$(jq '[.nodes[] | select(.current != null and .current.mem > 64)] | length' <<<"$metrics")
+(( nodes_read == nodes_total )) || die "ノードの使用量が読めていません ($nodes_read / $nodes_total)"
 k get pods -o wide
 
 # probe NAME TARGET NODE: NODE 上の Pod から TARGET (host:port) に TCP 接続できるかを確かめる。

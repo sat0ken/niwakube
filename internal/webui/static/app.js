@@ -1,6 +1,8 @@
 // niwakube の Web UI。ビルドの手順は無く、niwakubed に埋め込んで配信する。
 // 画面はハッシュ (#/...) で切り替え、表示中の画面は 5 秒ごとに更新する。
 
+import { RANGES, slotClass, renderChart, sumByTime, stats, axisNumber } from "./usage.js";
+
 const app = document.getElementById("app");
 const REFRESH_MS = 5000;
 // SSH 経由用の kubeconfig の proxy-url (PC で ssh -D 1080 を使う前提)
@@ -110,12 +112,12 @@ async function viewHome() {
   const memUsed = host.memory.totalMiB - host.memory.availableMiB;
   const diskUsed = host.disk.totalGiB - host.disk.freeGiB;
   app.innerHTML = html`
-    <h1>ダッシュボード</h1>
+    <h1>ダッシュボード <a class="button" href="#/resources">リソースの使用量のグラフ</a></h1>
     <div class="grid">
       <div class="card stat">
         <div class="label">CPU</div>
         <div class="value">${host.allocated.cpus} / ${host.cpus}</div>
-        <div class="sub">動いている VM に割り当てた vCPU / ホストの CPU</div>
+        <div class="sub">動いている VM に割り当てた vCPU / ホストの CPU${host.usage ? ` · 使用率 ${Math.round(host.usage.cpu)}%` : ""}</div>
         <div class="meter"><span data-pct="${pct(host.allocated.cpus, host.cpus)}"></span></div>
       </div>
       <div class="card stat">
@@ -443,6 +445,7 @@ async function viewCluster(name) {
           <td><code>${m.ip}</code></td><td class="num">${m.cpus}</td><td class="num">${gib(m.memoryMiB)} GiB</td><td class="num">${m.diskGiB} GiB</td></tr>`)}</tbody>
       </table></div>
     </div>
+    <div class="card" id="usage-card" data-cluster="${c.name}"><h2>リソースの使用量</h2><p class="hint">読み込み中…</p></div>
     <div class="card">
       <h2>ワーカーの台数を変える</h2>
       <p class="hint">増やすと、新しいワーカーを作ってクラスタに参加させます (サイズは今のワーカーのサイズ)。
@@ -543,6 +546,7 @@ async function viewCluster(name) {
     } catch (err) { toast(err.message, true); ambientBtn.disabled = false; ambientBtn.textContent = "Istio ambient の章のクラスタを作る"; }
   });
   loadAddons(c);
+  loadClusterUsage(c);
   app.querySelectorAll("[data-del-forward]").forEach((b) => b.addEventListener("click", async () => {
     try { await api("DELETE", `/api/clusters/${enc}/forwards/${b.dataset.delForward}`); toast("転送を削除しました"); render(); } catch (err) { toast(err.message, true); }
   }));
@@ -904,6 +908,219 @@ async function loadAddons(c) {
     loadAddons(c);
   }));
   if (busy) addonTimer = setTimeout(() => loadAddons(c), 5000);
+}
+
+// ---------- リソースの使用量 (ダッシュボードの「リソースの使用量」とクラスタの画面) ----------
+
+// 選んだ期間は画面を移っても、再読み込みしても残す
+let usageRange = (() => { try { return localStorage.getItem("niwakube.usageRange") || "1h"; } catch { return "1h"; } })();
+function setUsageRange(r) {
+  usageRange = r;
+  try { localStorage.setItem("niwakube.usageRange", r); } catch { /* 残せなくてもよい */ }
+}
+// 読み直す間隔: 1 時間は 10 秒刻みなので 10 秒ごと、ほかは 1 分ごと
+const usageRefreshMs = () => (usageRange === "1h" ? 10000 : 60000);
+const fmtCores = (v) => (v == null ? "—" : v.toFixed(v < 10 ? 2 : 1));
+const fmtGiB = (mib) => (mib == null ? "—" : `${(mib / 1024).toFixed(1)} GiB`);
+const fmtPct = (v) => `${v.toFixed(v > 0 && v < 10 ? 1 : 0)}%`;
+const scaleMap = (m, k) => new Map([...m].map(([t, v]) => [t, v * k]));
+
+function rangeButtons() {
+  return html`<span class="segmented" role="group" aria-label="期間">${RANGES.map(([r, label]) =>
+    html`<button type="button" data-range="${r}" class="${r === usageRange ? "active" : ""}" aria-pressed="${r === usageRange ? "true" : "false"}">${label}</button>`)}</span>`;
+}
+
+// foldLayers は系列のうち色を付けられない分 (s-other) を「その他」の 1 つにまとめる。
+function foldLayers(items) {
+  const out = items.filter((i) => i.cls !== "s-other");
+  const rest = items.filter((i) => i.cls === "s-other");
+  if (rest.length) {
+    const values = new Map();
+    for (const r of rest) for (const [t, v] of r.values) values.set(t, (values.get(t) || 0) + v);
+    out.push({ label: `その他 (${rest.length})`, cls: "s-other", values });
+  }
+  return out;
+}
+
+// groupByCluster はノードの履歴をクラスタごとにまとめる。色は、期間を変えても変わらないように
+// 今あるクラスタ (名前順)、単体の VM、消したクラスタ (名前順) の順に割り当てる。
+function groupByCluster(nodes, existing) {
+  const groups = new Map();
+  for (const n of nodes) {
+    const key = n.cluster || "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(n);
+  }
+  const deleted = [...groups.keys()].filter((k) => k && !existing.includes(k)).sort();
+  const order = [...existing, "", ...deleted];
+  return order.map((key, i) => ({ key, i, nodes: groups.get(key) })).filter((g) => g.nodes).map((g) => ({
+    key: g.key,
+    label: g.key === "" ? "単体の VM" : existing.includes(g.key) ? g.key : `${g.key} (削除済み)`,
+    exists: existing.includes(g.key),
+    cls: slotClass(g.i),
+    nodes: g.nodes,
+  }));
+}
+
+function bindRangeButtons(root, onChange) {
+  root.querySelectorAll("[data-range]").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.range === usageRange) return;
+    setUsageRange(b.dataset.range);
+    onChange();
+  }));
+}
+
+let usageTimer = null;
+
+async function viewResources() {
+  setNav("resources");
+  clearTimeout(usageTimer);
+  const [m, clusters] = await Promise.all([
+    api("GET", `/api/metrics?range=${usageRange}`),
+    api("GET", "/api/clusters").catch(() => []),
+  ]);
+  const existing = clusters.map((c) => c.name).sort();
+  const groups = groupByCluster(m.nodes, existing);
+  const cur = m.current;
+  const memTotal = m.memTotalMiB;
+  const rows = groups.map((g) => {
+    const running = g.nodes.filter((n) => n.current);
+    const cpu = stats(sumByTime(g.nodes.map((n) => n.points), (p) => p.cpu), m.to, m.step);
+    const mem = stats(sumByTime(g.nodes.map((n) => n.points), (p) => p.mem), m.to, m.step);
+    return {
+      g, running: running.length, nodes: g.nodes.length,
+      allocCPU: running.reduce((a, n) => a + n.cpus, 0), allocMem: running.reduce((a, n) => a + n.memoryMiB, 0),
+      cpuNow: running.length ? running.reduce((a, n) => a + n.current.cpu, 0) : null, cpuMax: cpu.max,
+      memNow: running.length ? running.reduce((a, n) => a + n.current.mem, 0) : null, memMax: mem.max,
+    };
+  });
+  const sum = (k) => rows.reduce((a, r) => a + (r[k] || 0), 0);
+  app.innerHTML = html`
+    <h1>リソースの使用量 ${rangeButtons()}</h1>
+    <div class="grid">
+      <div class="card stat">
+        <div class="label">CPU の使用率</div>
+        <div class="value">${cur ? fmtPct(cur.cpu) : "—"}</div>
+        <div class="sub">ホスト全体 (${m.cpus} CPU)</div>
+        <div class="meter"><span data-pct="${cur ? Math.min(100, Math.round(cur.cpu)) : 0}"></span></div>
+      </div>
+      <div class="card stat">
+        <div class="label">メモリ</div>
+        <div class="value">${cur ? `${(cur.mem / 1024).toFixed(1)} / ${(memTotal / 1024).toFixed(1)} GiB` : "—"}</div>
+        <div class="sub">うちノードが ${fmtGiB(sum("memNow"))}${cur && m.swapTotalMiB ? ` · スワップ ${fmtGiB(cur.swap)}` : ""}</div>
+        <div class="meter"><span data-pct="${cur ? pct(cur.mem, memTotal) : 0}"></span></div>
+      </div>
+      <div class="card stat">
+        <div class="label">待ち (PSI、直近 10 秒)</div>
+        <div class="value">${cur ? `${fmtPct(cur.psiCpu)} / ${fmtPct(cur.psiMem)}` : "—"}</div>
+        <div class="sub">CPU / メモリを待っていた時間の割合</div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>CPU の使用率</h2>
+      <p class="hint">ホスト全体の CPU のうち、何 % を使っているか。面はクラスタごとの使用量 (ノードの cgroup)、線はホスト全体 (niwakubed などホストのプロセスを含む)。</p>
+      <div class="chart-box" id="ch-cpu"></div>
+    </div>
+    <div class="card">
+      <h2>メモリ</h2>
+      <p class="hint">面はクラスタごとに、ノードがホストから使っているメモリ (すぐに捨てられるページキャッシュを除く)、線はホスト全体で使っているメモリ。
+        VM (cloud-hypervisor) は、ゲストが一度使ったメモリをホストに返さないので、ゲストの中で空いても減りません。</p>
+      <div class="chart-box" id="ch-mem"></div>
+    </div>
+    <div class="card">
+      <h2>リソースの待ち (PSI)</h2>
+      <p class="hint">CPU やメモリが足りずに、処理が待たされていた時間の割合 (直近 10 秒の平均)。使用率に余裕があっても、ここが上がっていれば詰まっています。
+        「メモリ (全部)」は、すべてのタスクが同時に待たされていた時間で、0 から離れるようならクラスタを止めるかサイズを下げる目安です。</p>
+      <div class="chart-box" id="ch-psi"></div>
+    </div>
+    <div class="card">
+      <h2>クラスタごと</h2>
+      ${rows.length ? html`<div class="table-wrap"><table>
+        <thead><tr><th>クラスタ</th><th class="num">動いているノード</th><th class="num">vCPU (割り当て)</th><th class="num">CPU 今 (コア)</th><th class="num">CPU 最大</th>
+          <th class="num">メモリ (割り当て)</th><th class="num">メモリ 今</th><th class="num">メモリ 最大</th></tr></thead>
+        <tbody>${rows.map((r) => html`<tr>
+          <td><i class="sw ${r.g.cls}"></i>${r.g.exists ? html`<a href="#/clusters/${encodeURIComponent(r.g.key)}"><strong>${r.g.label}</strong></a>` : html`<strong>${r.g.label}</strong>`}</td>
+          <td class="num">${r.running} / ${r.nodes}</td><td class="num">${r.allocCPU || "—"}</td>
+          <td class="num">${fmtCores(r.cpuNow)}</td><td class="num">${fmtCores(r.cpuMax)}</td>
+          <td class="num">${r.allocMem ? fmtGiB(r.allocMem) : "—"}</td><td class="num">${fmtGiB(r.memNow)}</td><td class="num">${fmtGiB(r.memMax)}</td></tr>`)}
+          <tr class="total"><td>合計</td><td class="num">${sum("running")} / ${sum("nodes")}</td><td class="num">${sum("allocCPU")}</td><td class="num">${fmtCores(sum("cpuNow"))}</td><td></td>
+            <td class="num">${fmtGiB(sum("allocMem"))}</td><td class="num">${fmtGiB(sum("memNow"))}</td><td></td></tr></tbody>
+      </table></div>
+      <p class="hint">最大は選んだ期間の中での値です (${usageRange === "1h" ? "10 秒" : usageRange === "7d" ? "10 分" : "1 分"}ごとの平均の最大)。</p>`
+        : html`<div class="empty">この期間に動いていたノードはありません。</div>`}
+    </div>`;
+
+  const range = { from: m.from, to: m.to, step: m.step };
+  const host = (pick) => new Map(m.host.map((p) => [p.t, pick(p)]));
+  const byCluster = (pick, k) => foldLayers(groups.map((g) => ({ label: g.label, cls: g.cls, values: scaleMap(sumByTime(g.nodes.map((n) => n.points), pick), k) })));
+  renderChart(document.getElementById("ch-cpu"), { ...range, yMax: 100, fmt: fmtPct, axisFmt: (v) => `${axisNumber(v)}%`,
+    layers: byCluster((p) => p.cpu, 100 / m.cpus), lines: [{ label: "ホスト全体", cls: "s-host", values: host((p) => p.cpu) }] });
+  renderChart(document.getElementById("ch-mem"), { ...range, fmt: (v) => `${v.toFixed(1)} GiB`, axisFmt: (v) => `${axisNumber(v)} GiB`,
+    layers: byCluster((p) => p.mem, 1 / 1024), lines: [{ label: "ホスト全体", cls: "s-host", values: host((p) => p.mem / 1024) }],
+    cap: { label: `搭載 ${(memTotal / 1024).toFixed(0)} GiB`, value: memTotal / 1024 } });
+  renderChart(document.getElementById("ch-psi"), { ...range, yMax: 4, fmt: (v) => `${v.toFixed(2)}%`, axisFmt: (v) => `${axisNumber(v)}%`, lines: [
+    { label: "CPU", cls: "s1", values: host((p) => p.psiCpu) },
+    { label: "メモリ", cls: "s2", values: host((p) => p.psiMem) },
+    { label: "メモリ (全部)", cls: "s3", values: host((p) => p.psiMemFull) },
+  ] });
+  bindRangeButtons(app, render);
+
+  const tick = () => {
+    if (current.view !== viewResources) return;
+    if (document.hidden) { usageTimer = setTimeout(tick, 5000); return; }
+    render();
+  };
+  usageTimer = setTimeout(tick, usageRefreshMs());
+  teardown = () => clearTimeout(usageTimer);
+}
+
+// loadClusterUsage はクラスタの画面の「リソースの使用量」のカードを埋める (ノードごとの積み上げ)。
+let clusterUsageTimer = null;
+async function loadClusterUsage(c) {
+  clearTimeout(clusterUsageTimer);
+  const card = document.getElementById("usage-card");
+  if (!card || card.dataset.cluster !== c.name) return;
+  let m;
+  try {
+    m = await api("GET", `/api/metrics?range=${usageRange}&cluster=${encodeURIComponent(c.name)}`);
+  } catch (err) {
+    card.innerHTML = html`<h2>リソースの使用量</h2><p class="hint">読み込めません: ${err.message}</p>`;
+    return;
+  }
+  if (!document.body.contains(card)) return; // ほかの画面に移った
+  // 色はノードの一覧の順 (今は無いノードはそのあと)
+  const order = c.machines.map((x) => x.name);
+  const idx = (n) => (order.includes(n.name) ? order.indexOf(n.name) : order.length + m.nodes.filter((x) => !order.includes(x.name)).indexOf(n));
+  const nodes = m.nodes.slice().sort((a, b) => idx(a) - idx(b));
+  const allocCPU = c.machines.reduce((a, x) => a + x.cpus, 0);
+  const allocMem = c.machines.reduce((a, x) => a + x.memoryMiB, 0);
+  card.innerHTML = html`
+    <h2>リソースの使用量 ${rangeButtons()}</h2>
+    <p class="hint">ノードがホストから使っている CPU とメモリ (ノードの cgroup)。破線は割り当ての合計です。
+      VM のメモリは、ゲストが一度使った分をホストに返さないので、ゲストの中で空いても減りません。</p>
+    <div class="chart-pair">
+      <div><h3>CPU (コア)</h3><div class="chart-box" id="cu-cpu"></div></div>
+      <div><h3>メモリ</h3><div class="chart-box" id="cu-mem"></div></div>
+    </div>
+    ${nodes.length ? html`<div class="table-wrap"><table>
+      <thead><tr><th>ノード</th><th>役割</th><th class="num">vCPU</th><th class="num">CPU 今 (コア)</th><th class="num">CPU 最大</th>
+        <th class="num">メモリ (割り当て)</th><th class="num">メモリ 今</th><th class="num">メモリ 最大</th></tr></thead>
+      <tbody>${nodes.map((n) => {
+        const cs = stats(new Map(n.points.map((p) => [p.t, p.cpu])), m.to, m.step);
+        const ms = stats(new Map(n.points.map((p) => [p.t, p.mem])), m.to, m.step);
+        return html`<tr><td><i class="sw ${slotClass(idx(n))}"></i>${n.name}${order.includes(n.name) ? "" : html` <span class="hint">(削除済み)</span>`}</td><td>${n.role}</td>
+          <td class="num">${n.cpus}</td><td class="num">${fmtCores(n.current ? n.current.cpu : null)}</td><td class="num">${fmtCores(cs.max)}</td>
+          <td class="num">${fmtGiB(n.memoryMiB)}</td><td class="num">${fmtGiB(n.current ? n.current.mem : null)}</td><td class="num">${fmtGiB(ms.max)}</td></tr>`;
+      })}</tbody></table></div>` : ""}`;
+  const range = { from: m.from, to: m.to, step: m.step };
+  const layers = (pick) => foldLayers(nodes.map((n) => ({ label: n.name, cls: slotClass(idx(n)), values: new Map(n.points.map((p) => [p.t, pick(p)])) })));
+  const empty = c.desiredState === "running" ? "まだデータがありません (10 秒ごとに読みます)" : "この期間は動いていません";
+  renderChart(document.getElementById("cu-cpu"), { ...range, empty, fmt: (v) => fmtCores(v), axisFmt: axisNumber, layers: layers((p) => p.cpu),
+    cap: { label: `割り当て ${allocCPU} vCPU`, value: allocCPU } });
+  renderChart(document.getElementById("cu-mem"), { ...range, empty, fmt: (v) => `${v.toFixed(1)} GiB`, axisFmt: (v) => `${axisNumber(v)} GiB`, layers: layers((p) => p.mem / 1024),
+    cap: { label: `割り当て ${gib(allocMem)} GiB`, value: allocMem / 1024 } });
+  bindRangeButtons(card, () => loadClusterUsage(c));
+  clusterUsageTimer = setTimeout(() => loadClusterUsage(c), usageRefreshMs());
 }
 
 // ---------- 練習問題 (CKA / CKAD / CKS) ----------
@@ -1326,6 +1543,7 @@ function route() {
   if (parts[0] === "handson") return { view: viewHandsonHome, live: true };
   if (parts[0] === "vms" && parts[1]) return { view: () => viewVM(parts[1]), live: true, serial: true };
   if (parts[0] === "vms") return { view: viewVMs, live: true };
+  if (parts[0] === "resources") return { view: viewResources, live: false };
   return { view: viewHome, live: true };
 }
 
