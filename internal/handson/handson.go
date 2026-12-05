@@ -166,12 +166,47 @@ var md = goldmark.New(
 //   - 画像は /api/handson/files/ を通す (外部の画像はリンクにする)。ほかの章の Markdown へのリンクは #doc:<path>、
 //     それ以外のファイルへのリンクは GitHub に向ける
 func Render(src []byte, docPath string) (string, error) {
+	return RenderWith(src, docPath, handsonLinker{})
+}
+
+// Linker は資料の中の相対リンク (リポジトリの中のパスにしたもの) の行き先を決める。
+type Linker interface {
+	// Image は画像の URL を返す。"" なら出さない
+	Image(p string) string
+	// Link はリンクの行き先と、別のタブで開くかを返す。"" ならリンクにしない
+	Link(p string) (string, bool)
+}
+
+// RenderWith は Render と同じだが、相対リンクの行き先を l で決める (ほかの資料を出すとき用)。
+func RenderWith(src []byte, docPath string, l Linker) (string, error) {
 	ctx := parser.NewContext(parser.WithIDs(newIDs()))
 	var buf bytes.Buffer
 	if err := md.Convert(src, &buf, parser.WithContext(ctx)); err != nil {
 		return "", err
 	}
-	return sanitize(buf.String(), path.Dir(docPath)), nil
+	return sanitize(buf.String(), path.Dir(docPath), l), nil
+}
+
+// handsonLinker は cnd-handson の資料のリンク。
+type handsonLinker struct{}
+
+func (handsonLinker) Image(p string) string {
+	if _, ok := imageTypes[strings.ToLower(path.Ext(p))]; !ok || !repoPathRe.MatchString(p) {
+		return ""
+	}
+	return "/api/handson/files/" + p
+}
+
+func (handsonLinker) Link(p string) (string, bool) {
+	if chapterDirRe.MatchString(p) {
+		p += "/README.md"
+	}
+	if strings.HasSuffix(p, ".md") && strings.HasPrefix(p, "chapter_") {
+		if c, ok := find(path.Dir(p)); ok && c.hasDoc(path.Base(p)) {
+			return "#doc:" + p, false
+		}
+	}
+	return RepoURL + "/blob/main/" + p, true
 }
 
 // ids は GitHub と同じ見出しの id (小文字、記号を消し、空白を - に、重複は -1, -2…)。
@@ -220,7 +255,7 @@ var allowed = map[string][]string{
 }
 
 // sanitize は決まったタグと属性だけを残し、リンクと画像の URL を書き換える。
-func sanitize(in, dir string) string {
+func sanitize(in, dir string, l Linker) string {
 	z := html.NewTokenizer(strings.NewReader(in))
 	var b strings.Builder
 	skip := 0 // script / style の中
@@ -244,7 +279,7 @@ func sanitize(in, dir string) string {
 			if skip > 0 {
 				continue
 			}
-			writeTag(&b, t, dir)
+			writeTag(&b, t, dir, l)
 		case html.EndTagToken:
 			t := z.Token()
 			if t.Data == "script" || t.Data == "style" || t.Data == "iframe" {
@@ -260,7 +295,7 @@ func sanitize(in, dir string) string {
 	}
 }
 
-func writeTag(b *strings.Builder, t html.Token, dir string) {
+func writeTag(b *strings.Builder, t html.Token, dir string, l Linker) {
 	attrs, ok := allowed[t.Data]
 	if !ok {
 		return
@@ -277,7 +312,7 @@ func writeTag(b *strings.Builder, t html.Token, dir string) {
 	case "img":
 		src, _ := get("src")
 		alt, _ := get("alt")
-		u := imageURL(src, dir)
+		u := imageURL(src, dir, l)
 		if u == "" {
 			// 外部の画像は読み込まない (CSP)。リンクにする
 			if ext := externalURL(src); ext != "" {
@@ -295,7 +330,7 @@ func writeTag(b *strings.Builder, t html.Token, dir string) {
 		return
 	case "a":
 		href, _ := get("href")
-		u, external := linkURL(href, dir)
+		u, external := linkURL(href, dir, l)
 		b.WriteString("<a")
 		if u != "" {
 			fmt.Fprintf(b, ` href="%s"`, html.EscapeString(u))
@@ -375,22 +410,22 @@ func resolve(rel, dir string) string {
 	return p
 }
 
-func imageURL(src, dir string) string {
+func imageURL(src, dir string, l Linker) string {
 	u, err := url.Parse(strings.TrimSpace(src))
 	if err != nil || u.Scheme != "" || u.Host != "" {
 		return ""
 	}
 	p := resolve(u.Path, dir)
-	if _, ok := imageTypes[strings.ToLower(path.Ext(p))]; !ok || !repoPathRe.MatchString(p) {
+	if p == "" {
 		return ""
 	}
-	return "/api/handson/files/" + p
+	return l.Image(p)
 }
 
 var chapterDirRe = regexp.MustCompile(`^chapter_[a-z0-9-]+$`)
 
 // linkURL はリンクの行き先を返す。2 つ目は別のタブで開くか。
-func linkURL(href, dir string) (string, bool) {
+func linkURL(href, dir string, l Linker) (string, bool) {
 	href = strings.TrimSpace(href)
 	if strings.HasPrefix(href, "#") {
 		frag, err := url.PathUnescape(href[1:])
@@ -419,13 +454,5 @@ func linkURL(href, dir string) (string, bool) {
 	if p == "" {
 		return "", false
 	}
-	if chapterDirRe.MatchString(p) {
-		p += "/README.md"
-	}
-	if strings.HasSuffix(p, ".md") && strings.HasPrefix(p, "chapter_") {
-		if c, ok := find(path.Dir(p)); ok && c.hasDoc(path.Base(p)) {
-			return "#doc:" + p, false
-		}
-	}
-	return RepoURL + "/blob/main/" + p, true
+	return l.Link(p)
 }

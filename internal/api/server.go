@@ -131,6 +131,9 @@ func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts
 //	DELETE /api/kthw                         4 台を消す
 //	POST   /api/kthw/start                   4 台を起動する
 //	POST   /api/kthw/stop                    4 台を止める
+//	GET    /api/kthw/chapters                資料の章の一覧 (niwakube と Debian 13 での読み替えつき)
+//	GET    /api/kthw/chapters/{id}           章 (00〜13) の日本語訳を HTML にしたもの
+//	GET    /api/kthw/terminal                WebSocket。jumpbox に root で入ったシェル (Web UI のターミナル)
 //	GET    /api/clusters/{name}/talosconfig  Talos のみ (?proxy= で proxy-url を入れる)
 //	GET    /api/clusters/{name}/forwards     ホストのポートからクラスタへの転送の一覧
 //	POST   /api/clusters/{name}/forwards     {"hostPort":8080,"ip":"172.30.1.100","port":80}
@@ -201,6 +204,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/kthw", s.deleteKTHW)
 	mux.HandleFunc("POST /api/kthw/start", s.startKTHW)
 	mux.HandleFunc("POST /api/kthw/stop", s.stopKTHW)
+	mux.HandleFunc("GET /api/kthw/chapters", s.kthwChapters)
+	mux.HandleFunc("GET /api/kthw/chapters/{id}", s.kthwChapter)
+	mux.HandleFunc("GET /api/kthw/terminal", s.kthwTerminal)
 	mux.HandleFunc("GET /api/clusters/{name}/forwards", s.listForwards)
 	mux.HandleFunc("POST /api/clusters/{name}/forwards", s.addForward)
 	mux.HandleFunc("DELETE /api/clusters/{name}/forwards/{proto}/{port}", s.deleteForward)
@@ -561,7 +567,8 @@ func statusFor(err error) int {
 		errors.Is(err, catalog.ErrUnavailable), errors.Is(err, kthw.ErrUnavailable):
 		return http.StatusBadRequest
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, backend.ErrNotFound), errors.Is(err, practice.ErrNotFound),
-		errors.Is(err, handson.ErrNotFound), errors.Is(err, catalog.ErrNotFound), errors.Is(err, kthw.ErrNotFound):
+		errors.Is(err, handson.ErrNotFound), errors.Is(err, catalog.ErrNotFound), errors.Is(err, kthw.ErrNotFound),
+		errors.Is(err, kthw.ErrChapterNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, handson.ErrInvalid):
 		return http.StatusBadRequest

@@ -724,8 +724,6 @@ async function viewCluster(name) {
 
 // ---------- 画面: Kubernetes The Hard Way ----------
 
-const KTHW_JA = "https://github.com/inductor/kubernetes-the-hard-way";
-
 function kthwPhaseBadge(phase) {
   const cls = { running: "ok", stopped: "", degraded: "warn" }[phase] ?? "warn";
   const label = { running: "実行中", stopped: "停止", degraded: "異常" }[phase] ?? phase;
@@ -742,8 +740,8 @@ async function viewKTHW() {
       <li>niwakube が済ませること: 4 台の用意 (01)、4 台への root の SSH、jumpbox の root の鍵の配布、ホスト名 (server.kubernetes.local など)、
         jumpbox の <code>/root/machines.txt</code>。03 の「Enable root SSH Access」と「Generate and Distribute SSH Keys」は飛ばせます</li>
       <li>02 で <code>git clone</code> したら、<code>cp ~/machines.txt kubernetes-the-hard-way/</code> で machines.txt を作業ディレクトリに置きます</li>
-      <li>資料は英語です。日本語訳 (<a href="${KTHW_JA}" target="_blank" rel="noopener">inductor/kubernetes-the-hard-way</a>) は
-        Kubernetes 1.21・GCP の旧版なので、手順は原典に合わせ、考え方の参考にしてください</li>
+      <li>資料は、原典 (英語) の最新版を niwakube が日本語に訳したものを、ターミナルと並べて表示します。コマンドは原典のままです
+        (訳文のライセンスは原典と同じ CC BY-NC-SA 4.0)。章ごとに niwakube と Debian 13 での読み替えを出します</li>
     </ul>`;
   if (!env) {
     current.live = false;
@@ -779,7 +777,9 @@ async function viewKTHW() {
   </tr>`);
   app.innerHTML = html`
     <h1>Kubernetes The Hard Way ${kthwPhaseBadge(env.phase)}</h1>
-    <div class="card">${intro}</div>
+    <div class="card">${intro}
+      <div class="actions spaced-top"><a class="button primary" href="#/kthw/docs">資料とターミナルを並べて開く</a></div>
+    </div>
     <div class="card">
       <h2>4 台</h2>
       ${env.message ? html`<p class="hint">${env.message}</p>` : ""}
@@ -814,6 +814,95 @@ async function viewKTHW() {
     } catch (err) { toast(err.message, true); }
     render();
   }));
+}
+
+// viewKTHWDocs は、左に Kubernetes The Hard Way の資料 (日本語訳)、右に jumpbox のターミナルを並べる。
+const KTHW_KEY = "niwakube.kthw.chapter";
+
+async function viewKTHWDocs(chapterId) {
+  setNav("kthw");
+  const [chapters, st] = await Promise.all([api("GET", "/api/kthw/chapters"), api("GET", "/api/kthw")]);
+  if (!chapterId) chapterId = storageGet(KTHW_KEY) || "00";
+  if (!chapters.some((c) => c.id === chapterId)) chapterId = chapters[0].id;
+  app.innerHTML = html`
+    <h1><a href="#/kthw">Kubernetes The Hard Way</a> / 資料</h1>
+    <div class="practice-grid handson-grid">
+      <div>
+        <div class="card">
+          <div class="inline">
+            <label class="inline">章 <select id="kt-chapter">${chapters.map((c) => html`<option value="${c.id}" ${c.id === chapterId ? raw("selected") : ""}>${c.id}. ${c.title}</option>`)}</select></label>
+            <a class="button" id="kt-source" target="_blank" rel="noopener">原文 (英語) を開く</a>
+          </div>
+          <p class="hint">資料は <a href="${st.repoURL}" target="_blank" rel="noopener">kelseyhightower/kubernetes-the-hard-way</a> を niwakube が日本語に訳したものです
+            (訳文のライセンスは原文と同じ <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.ja" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>)。
+            コマンドの「ターミナルに貼る」で右に貼り、Enter で実行します。</p>
+        </div>
+        <div id="kt-notes"></div>
+        <div class="card md" id="kt-doc"><p class="hint">読み込み中…</p></div>
+        <div class="card"><div class="actions"><button type="button" id="kt-prev">前の章</button><button type="button" class="primary" id="kt-next">次の章へ</button></div></div>
+      </div>
+      <div>
+        <div class="inline spaced-bottom"><strong>ターミナル (jumpbox)</strong> <span class="badge" id="term-status">未接続</span> <button id="term-reconnect" hidden>再接続</button></div>
+        ${st.env ? html`<div class="term-wrap" id="term"></div>`
+          : html`<div class="card"><p>4 台がまだありません。<a href="#/kthw">Kubernetes The Hard Way の画面</a>で作ると、ここに jumpbox のターミナルが出ます。</p></div>`}
+      </div>
+    </div>`;
+  app.classList.add("wide");
+  let closeTerm = () => {};
+  let paste = () => toast("ターミナルがありません", true);
+  if (st.env) {
+    await loadXterm();
+    closeTerm = mountTerminal(document.getElementById("term"), "kthw", document.getElementById("term-status"), document.getElementById("term-reconnect"), "/api/kthw/terminal");
+    paste = (text) => closeTerm.paste(text);
+  }
+  teardown = () => { closeTerm(); app.classList.remove("wide"); };
+
+  const docEl = document.getElementById("kt-doc");
+  const load = async (id, anchor) => {
+    const i = chapters.findIndex((x) => x.id === id);
+    const c = chapters[i];
+    document.getElementById("kt-chapter").value = id;
+    history.replaceState(null, "", `#/kthw/docs/${encodeURIComponent(id)}`);
+    storageSet(KTHW_KEY, id);
+    document.getElementById("kt-prev").disabled = i === 0;
+    document.getElementById("kt-next").disabled = i === chapters.length - 1;
+    document.getElementById("kt-notes").innerHTML = c.notes && c.notes.length
+      ? html`<div class="card notes"><h2>niwakube と Debian 13 での読み替え</h2><ul>${c.notes.map((n) => html`<li>${n}</li>`)}</ul>
+        <p class="hint">ほかの章も含めた一覧は <a href="https://github.com/sat0ken/niwakube/blob/main/docs/kthw.md" target="_blank" rel="noopener">docs/kthw.md</a></p></div>`
+      : "";
+    docEl.innerHTML = html`<p class="hint">読み込み中…</p>`;
+    try {
+      const page = await api("GET", `/api/kthw/chapters/${encodeURIComponent(id)}`);
+      document.getElementById("kt-source").href = page.source;
+      docEl.innerHTML = page.html; // サーバーで決まったタグと属性だけにしてある
+      decorateDoc(docEl, paste);
+      const target = anchor && document.getElementById(anchor);
+      if (target) target.scrollIntoView(); else window.scrollTo(0, 0);
+    } catch (err) {
+      docEl.innerHTML = html`<p class="error">資料を読み込めませんでした: ${err.message}</p>`;
+    }
+  };
+  const step = (d) => {
+    const i = chapters.findIndex((x) => x.id === document.getElementById("kt-chapter").value) + d;
+    if (i >= 0 && i < chapters.length) load(chapters[i].id);
+  };
+  document.getElementById("kt-chapter").addEventListener("change", (e) => load(e.target.value));
+  document.getElementById("kt-prev").addEventListener("click", () => step(-1));
+  document.getElementById("kt-next").addEventListener("click", () => step(1));
+  // 資料の中のリンク: ほかの章はこの画面で開き、見出しへのリンクはスクロールする
+  docEl.addEventListener("click", (e) => {
+    const a = e.target.closest("a[href^='#']");
+    if (!a) return;
+    const href = a.getAttribute("href");
+    e.preventDefault();
+    if (href.startsWith("#doc:")) {
+      load(href.slice(5));
+    } else if (href.startsWith("#md-")) {
+      const target = document.getElementById(href.slice(1));
+      if (target) target.scrollIntoView({ behavior: "smooth" });
+    }
+  });
+  await load(chapterId);
 }
 
 // ---------- 画面: VM ----------
@@ -965,7 +1054,7 @@ async function loadXterm() {
 
 // mountTerminal は el にクラスタ name のシェル (ミニPC の一時ユーザーのサンドボックス) をつなぐ。
 // statusEl に接続の状態を出し、reconnectBtn を切断時に表示する。戻り値は後片付けの関数。
-function mountTerminal(el, name, statusEl, reconnectBtn) {
+function mountTerminal(el, name, statusEl, reconnectBtn, path = `/api/clusters/${encodeURIComponent(name)}/terminal`) {
   const term = new Terminal({
     cursorBlink: true,
     fontSize: 14,
@@ -986,7 +1075,7 @@ function mountTerminal(el, name, statusEl, reconnectBtn) {
   const sendSize = () => send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
   const connect = () => {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${proto}//${location.host}/api/clusters/${encodeURIComponent(name)}/terminal`);
+    ws = new WebSocket(`${proto}//${location.host}${path}`);
     ws.binaryType = "arraybuffer";
     status("接続中", "info");
     reconnectBtn.hidden = true;
@@ -1726,6 +1815,7 @@ function route() {
   if (parts[0] === "practice" && parts[1]) return { view: () => viewProblem(parts[1]), live: false };
   if (parts[0] === "practice") return { view: viewPractice, live: false };
   if (parts[0] === "handson") return { view: viewHandsonHome, live: true };
+  if (parts[0] === "kthw" && parts[1] === "docs") return { view: () => viewKTHWDocs(parts[2]), live: false };
   if (parts[0] === "kthw") return { view: viewKTHW, live: true };
   if (parts[0] === "vms" && parts[1]) return { view: () => viewVM(parts[1]), live: true, serial: true };
   if (parts[0] === "vms") return { view: viewVMs, live: true };

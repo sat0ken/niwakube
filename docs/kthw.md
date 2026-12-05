@@ -59,15 +59,37 @@ curl -s localhost:8080/api/kthw
 - 03 の「Hostnames」はもう済んでいますが、そのまま実行しても同じ結果になります
 - `/etc/hosts` は cloud-init に管理させていません。03 の「Host Lookup Table」で足した行は、再起動しても消えません
 
-## 資料と日本語訳
+## 資料 (日本語訳) とターミナルを並べる
 
-- 資料 (英語) は原典の最新版 (Kubernetes v1.32、containerd v2.1、etcd v3.6) に合わせて進めます
-- 日本語訳 ([inductor/kubernetes-the-hard-way](https://github.com/inductor/kubernetes-the-hard-way)) は Kubernetes 1.21・GCP で VM を作る旧版です。
-  証明書・etcd・コントロールプレーン・ワーカーの章は考え方が同じなので参考になりますが、コマンドやバージョンは原典に合わせてください
-- 資料と日本語訳の文章は CC BY-NC-SA 4.0 です。niwakube には取り込まず、リンクだけにしています
+「Hard Way」の画面の「資料とターミナルを並べて開く」で、左に資料、右に jumpbox のターミナルを並べます (`#/kthw/docs/<章>`)。
+
+- 資料は、原典の最新版 (commit [52eb26d](https://github.com/kelseyhightower/kubernetes-the-hard-way/tree/52eb26dad1a3e9e8083a899bc854421eb4842a73)、
+  Kubernetes v1.32、containerd v2.1、etcd v3.6) を niwakube が日本語に訳したものです (`internal/kthw/docs/ja`。niwakubed に組み込むので、ミニPC から GitHub に届かなくても読めます)。
+  コマンドと出力の例は原文のままで、訳文には niwakube の読み替えを入れていません。「原文 (英語) を開く」で GitHub の原文を開けます
+- 訳文のライセンスは原文と同じ CC BY-NC-SA 4.0 です (`internal/kthw/docs/ja/NOTICE.md`)。niwakube のほかの部分 (MIT License) とはライセンスが異なります
+- 以前の日本語訳 ([inductor/kubernetes-the-hard-way](https://github.com/inductor/kubernetes-the-hard-way)) は Kubernetes 1.21・GCP の旧版なので使っていません
+- 右のターミナルは、ミニPC の権限の無い一時ユーザーから jumpbox に root で入った状態で始まります。jumpbox から抜けたら `ssh jumpbox` で戻れます
+  (`ssh server` などでほかの 3 台にも入れます)。コマンドの「ターミナルに貼る」で右に貼り、Enter で実行します
+- 章ごとに、資料の上に niwakube と Debian 13 での読み替えを出します (下の表と同じもの)
+
+## 章ごとの読み替え
+
+| 章 | 読み替え |
+|---|---|
+| 01 前提条件 | 4 台は用意済み。`/etc/os-release` は Debian 13 (trixie) と出る |
+| 02 jumpbox のセットアップ | ターミナルは jumpbox に root で入った状態から始まる |
+| 03 コンピューティングリソースの用意 | `cp ~/machines.txt .`。「root の SSH アクセスを有効にする」「SSH 鍵の生成と配布」は飛ばす (`ssh-copy-id` はパスワードが無いので通らない)。「ホスト名」は済んでいる (実行しても同じ) |
+| 07 etcd | server で作業したら `exit` で jumpbox に戻る |
+| 08 コントロールプレーン | `systemctl status` と `journalctl` はページャーで止まるので `q` で抜ける |
+| 09 ワーカーノード | `cni-plugins` を送る `scp` の前に `for HOST in node-0 node-1; do ssh root@${HOST} mkdir -p cni-plugins; done` (送り先のディレクトリが無いと失敗する) |
+| 11 Pod のネットワークルート | `ip route add` は再起動で消える。4 台を止めて起動し直したらこの章をやり直す |
+| 12 スモークテスト | `kubectl port-forward` は止まらないので、末尾に `&` を付けて裏で動かし、`curl` のあとで `kill %1` |
+| 13 後片付け | 4 台は「Hard Way」の画面の「削除」で消す |
 
 ## E2E
 
 `scripts/e2e-kthw.sh` (`make e2e-kthw`) が 4 台を作り、資料の 01 (`/etc/os-release`)、02 の `apt-get install`、
 03 の確認のループ・ホスト名の設定・hosts の追記をそのまま動かして、止めて起動し直したあとも残ることまで確かめます。
+そのあと `scripts/kthw-run.sh` で、02〜12 のコマンドを資料のとおりの順に jumpbox で動かし、スモークテスト (Secret の暗号化、nginx の Deployment、
+ポートフォワード、ログ、exec、NodePort) まで通ることを確かめます。資料から変えたところには `niwakube:` の印を付けています。
 GitHub Actions の `E2E (KVM)` の `Kubernetes The Hard Way` のジョブで動きます。

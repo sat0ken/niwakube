@@ -445,3 +445,24 @@ func (s *Service) each(ctx context.Context, fn func(name string) error) (*Env, e
 	}
 	return s.get(ctx)
 }
+
+// Access は環境の 4 台に root で入るための鍵と、名前 (jumpbox など) → IP を返す (Web UI のターミナル用)。
+func (s *Service) Access(ctx context.Context) (key string, ips map[string]string, err error) {
+	env, err := s.Get(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if key, err = s.Key(); err != nil {
+		return "", nil, fmt.Errorf("kthw key: %w", err)
+	}
+	ips = map[string]string{}
+	for _, h := range env.Hosts {
+		if h.IP != "" {
+			ips[h.Name] = h.IP
+		}
+	}
+	if ips["jumpbox"] == "" {
+		return "", nil, fmt.Errorf("jumpbox: %w", ErrNotFound)
+	}
+	return key, ips, nil
+}

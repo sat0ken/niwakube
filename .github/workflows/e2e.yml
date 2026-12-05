@@ -39,11 +39,11 @@ jobs:
           name: e2e-logs-vm
           path: e2e-logs/
 
-  # Kubernetes The Hard Way の環境 (Debian 13 の 4 台)。資料の 01〜03 の確認をそのまま動かす
+  # Kubernetes The Hard Way の環境 (Debian 13 の 4 台)。資料の 01〜12 をスモークテストまで通しで動かす
   kthw:
     name: Kubernetes The Hard Way
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     env:
       DEBIAN_IMAGES: "13"
     steps:
