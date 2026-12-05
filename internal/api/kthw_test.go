@@ -52,6 +52,18 @@ func TestKTHWAPI(t *testing.T) {
 	if resp, body = do(t, http.MethodPost, base+"/stop", ""); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("stop before create: %d %s", resp.StatusCode, body)
 	}
+	if resp, body = do(t, http.MethodGet, base+"/chapters", ""); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"id":"13"`) {
+		t.Errorf("chapters: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = do(t, http.MethodGet, base+"/chapters/03", ""); resp.StatusCode != http.StatusOK || !strings.Contains(body, "machines.txt") {
+		t.Errorf("chapter 03: %d", resp.StatusCode)
+	}
+	if resp, body = do(t, http.MethodGet, base+"/chapters/99", ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown chapter: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = do(t, http.MethodGet, base+"/terminal", ""); resp.StatusCode != http.StatusNotImplemented {
+		t.Errorf("terminal without the terminal manager: %d %s", resp.StatusCode, body)
+	}
 	if resp, body = do(t, http.MethodPost, base, `{"backend":"nope"}`); resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("unknown backend: %d %s", resp.StatusCode, body)
 	}

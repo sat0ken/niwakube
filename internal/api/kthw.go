@@ -2,8 +2,10 @@ package api
 
 import (
 	"net/http"
+	"net/netip"
 
 	"github.com/sat0ken/niwakube/internal/kthw"
+	"github.com/sat0ken/niwakube/internal/terminal"
 )
 
 func (s *Server) kthwEnabled(w http.ResponseWriter) bool {
@@ -77,4 +79,44 @@ func (s *Server) stopKTHW(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, env)
+}
+
+// kthwChapters は資料の章の一覧 (niwakube と Debian 13 での読み替えつき)。
+func (s *Server) kthwChapters(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, kthw.Chapters)
+}
+
+// kthwChapter は章の日本語訳を HTML にして返す。
+func (s *Server) kthwChapter(w http.ResponseWriter, r *http.Request) {
+	p, err := kthw.ChapterPage(r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// kthwTerminal は WebSocket で、jumpbox に root で入ったシェルにつなぐ (ミニPC の一時ユーザーから ssh する)。
+func (s *Server) kthwTerminal(w http.ResponseWriter, r *http.Request) {
+	if !s.kthwEnabled(w) {
+		return
+	}
+	if s.opts.Terminal == nil {
+		writeJSON(w, http.StatusNotImplemented, errorBody{Error: "terminal is not enabled"})
+		return
+	}
+	key, ips, err := s.opts.KTHW.Access(r.Context())
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	x := &terminal.SSH{User: "root", Key: []byte(key)}
+	for _, name := range []string{"jumpbox", "server", "node-0", "node-1"} {
+		ip, err := netip.ParseAddr(ips[name])
+		if err != nil {
+			continue
+		}
+		x.Hosts = append(x.Hosts, terminal.SSHHost{Names: []string{name}, IP: ip})
+	}
+	s.opts.Terminal.Serve(w, r, terminal.Files{Cluster: "kthw", SSH: x, Login: "jumpbox"})
 }

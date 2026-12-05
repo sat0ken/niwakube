@@ -173,6 +173,17 @@ wait_ready
 got=$(jumpbox 'grep -c "Kubernetes The Hard Way" /etc/hosts; ssh -n root@node-1 "grep -c \"Kubernetes The Hard Way\" /etc/hosts; hostname --fqdn"')
 [[ $got == $'1\n1\nnode-1.kubernetes.local' ]] || die "再起動のあとの /etc/hosts かホスト名が違います: $got"
 
+log "02〜12: 資料のコマンドを通しで動かす (scripts/kthw-run.sh)"
+scp -i "$SSH_KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+  "$(dirname "$0")/kthw-run.sh" "root@$JUMPBOX:kthw-run.sh"
+if ! jumpbox bash kthw-run.sh 2>&1 | tee "$LOG_DIR/kthw-run.log"; then
+  for h in server node-0 node-1; do
+    jumpbox "ssh -n root@$h 'journalctl --no-pager -n 200 -u etcd -u kube-apiserver -u kube-controller-manager -u kube-scheduler -u containerd -u kubelet -u kube-proxy'" \
+      >"$LOG_DIR/kthw-$h-journal.txt" 2>&1 || true
+  done
+  die "資料のコマンドが途中で失敗しました (e2e-logs/kthw-run.log)"
+fi
+
 log "VM の一覧に 4 台が出る"
 api GET /vms
 expect 200

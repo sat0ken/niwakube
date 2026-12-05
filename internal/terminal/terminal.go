@@ -62,6 +62,9 @@ type Files struct {
 	HomeID string
 	// Hosts はシェルの /etc/hosts に足す名前 (Sandbox のとき)
 	Hosts []HostAlias
+	// Login があれば、開いたらすぐ ssh Login する (SSH.Hosts の名前。Kubernetes The Hard Way の jumpbox)。
+	// Kubeconfig が空なら kubectl の設定はしない
+	Login string
 }
 
 // HostAlias は /etc/hosts の 1 行。
@@ -116,6 +119,16 @@ type SSH struct {
 type SSHHost struct {
 	Names []string
 	IP    netip.Addr
+}
+
+// has は name が接続先の名前にあるかを返す。
+func (x *SSH) has(name string) bool {
+	for _, h := range x.Hosts {
+		if slices.Contains(h.Names, name) {
+			return true
+		}
+	}
+	return false
 }
 
 var sshNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
@@ -209,6 +222,7 @@ type session struct {
 	ssh     bool
 	homeID  string // 空でなければ残すホーム
 	hosts   string // 空でなければ /etc/hosts にするファイル
+	kube    bool   // kubeconfig を渡す
 }
 
 func (s *session) unit() string { return unitPrefix + s.id }
@@ -234,17 +248,20 @@ func sshConfig(x *SSH) string {
 }
 
 // bashrc はシェルの起動時に読む設定。credential を書き込める HOME にコピーし、補完とプロンプトを設定する。
-func bashrc(cluster string, talos bool, ssh *SSH, keepHome bool) string {
+func bashrc(cluster string, kube, talos bool, ssh *SSH, keepHome bool, login string) string {
 	var b strings.Builder
 	b.WriteString(`# niwakube のターミナル
 [ -f /etc/bash.bashrc ] && . /etc/bash.bashrc
 umask 077
 # sudo は使えないので、自分で入れるコマンドは ~/bin に置く
 export PATH="$HOME/bin:$HOME/.local/bin:$PATH"
-mkdir -p "$HOME/.kube"
+`)
+	if kube {
+		b.WriteString(`mkdir -p "$HOME/.kube"
 cp "$CREDENTIALS_DIRECTORY/kubeconfig" "$HOME/.kube/config"
 export KUBECONFIG="$HOME/.kube/config"
 `)
+	}
 	if talos {
 		b.WriteString(`mkdir -p "$HOME/.talos"
 cp "$CREDENTIALS_DIRECTORY/talosconfig" "$HOME/.talos/config"
@@ -259,6 +276,15 @@ cat > "$HOME/.ssh/config" <<NIWAKUBE_SSH
 ssh() { command ssh -F "$HOME/.ssh/config" "$@"; }
 scp() { command scp -F "$HOME/.ssh/config" "$@"; }
 `)
+	}
+	if login != "" {
+		// Kubernetes The Hard Way: 作業は jumpbox でするので、開いたらすぐ入る (抜けたら ssh で戻れる)
+		fmt.Fprintf(&b, `PS1='\[\e[1;32m\]niwakube\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+cd "$HOME"
+echo "niwakube: %s に root で入ります (抜けたら ssh %s で戻れます)"
+ssh %s
+`, login, login, login)
+		return b.String()
 	}
 	b.WriteString(`alias k=kubectl
 if command -v kubectl >/dev/null 2>&1; then
@@ -330,7 +356,6 @@ func (m *Manager) shellCommand(s *session) *exec.Cmd {
 		"--property=ProtectHome=yes",
 		"--property=RuntimeDirectory=" + unit,
 		"--property=WorkingDirectory=" + home,
-		"--property=LoadCredential=kubeconfig:" + filepath.Join(s.dir, "kubeconfig"),
 		"--property=LoadCredential=bashrc:" + filepath.Join(s.dir, "bashrc"),
 		"--property=ProtectKernelTunables=yes",
 		"--property=ProtectKernelModules=yes",
@@ -349,6 +374,9 @@ func (m *Manager) shellCommand(s *session) *exec.Cmd {
 		"--setenv=NIWAKUBE_CLUSTER=" + s.cluster,
 	}
 	args = append(args, extra...)
+	if s.kube {
+		args = append(args, "--property=LoadCredential=kubeconfig:"+filepath.Join(s.dir, "kubeconfig"))
+	}
 	if s.talos {
 		args = append(args, "--property=LoadCredential=talosconfig:"+filepath.Join(s.dir, "talosconfig"))
 	}
@@ -401,13 +429,19 @@ func (m *Manager) prepare(f Files) (*session, error) {
 	if err := validHosts(f.Hosts); err != nil {
 		return nil, err
 	}
+	if f.Login != "" && (f.SSH == nil || !f.SSH.has(f.Login)) {
+		return nil, fmt.Errorf("login host %q is not in the ssh hosts", f.Login)
+	}
 	s := &session{id: f.Cluster + "-" + hex.EncodeToString(b[:]), cluster: f.Cluster, talos: len(f.Talosconfig) > 0, ssh: f.SSH != nil,
-		homeID: f.HomeID}
+		homeID: f.HomeID, kube: len(f.Kubeconfig) > 0}
 	s.dir = filepath.Join(m.cfg.Dir, s.id)
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return nil, err
 	}
-	files := map[string][]byte{"kubeconfig": f.Kubeconfig, "bashrc": []byte(bashrc(f.Cluster, s.talos, f.SSH, s.homeID != ""))}
+	files := map[string][]byte{"bashrc": []byte(bashrc(f.Cluster, s.kube, s.talos, f.SSH, s.homeID != "", f.Login))}
+	if s.kube {
+		files["kubeconfig"] = f.Kubeconfig
+	}
 	if s.talos {
 		files["talosconfig"] = f.Talosconfig
 	}

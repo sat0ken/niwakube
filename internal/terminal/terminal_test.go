@@ -110,7 +110,7 @@ func TestServeLimitsSessions(t *testing.T) {
 
 func TestSandboxCommand(t *testing.T) {
 	m := New(Config{Dir: "/run/niwakube/term", Sandbox: true, Hidden: []string{"/var/lib/niwakube", "/run/niwakube"}}, nil)
-	s := &session{id: "demo-abc", dir: "/run/niwakube/term/demo-abc", cluster: "demo", talos: true}
+	s := &session{id: "demo-abc", dir: "/run/niwakube/term/demo-abc", cluster: "demo", talos: true, kube: true}
 	cmd := m.shellCommand(s)
 	args := strings.Join(cmd.Args, " ")
 	for _, want := range []string{
@@ -129,13 +129,13 @@ func TestSandboxCommand(t *testing.T) {
 }
 
 func TestBashrc(t *testing.T) {
-	rc := bashrc("tal", true, nil, false)
+	rc := bashrc("tal", true, true, nil, false, "")
 	for _, want := range []string{`cp "$CREDENTIALS_DIRECTORY/kubeconfig" "$HOME/.kube/config"`, `export TALOSCONFIG=`, "alias k=kubectl", "kubectl completion bash", "talosctl completion bash", "tal"} {
 		if !strings.Contains(rc, want) {
 			t.Errorf("bashrc does not contain %q:\n%s", want, rc)
 		}
 	}
-	if strings.Contains(bashrc("k3s", false, nil, false), "talos") {
+	if strings.Contains(bashrc("k3s", true, false, nil, false, ""), "talos") {
 		t.Error("talos settings must not be in a non-Talos bashrc")
 	}
 	// bash で構文エラーが無いこと
@@ -183,7 +183,7 @@ func TestSSH(t *testing.T) {
 	// bashrc を実際に動かし、ssh の設定ができること
 	home := filepath.Join(dir, "home")
 	os.MkdirAll(home, 0o700)
-	rc := bashrc("demo", false, x, false)
+	rc := bashrc("demo", true, false, x, false, "")
 	script := rc + "\ncat \"$HOME/.ssh/config\"; type ssh; stat -c %a \"$HOME/.ssh/id_ed25519\"\n"
 	f := filepath.Join(dir, "rc")
 	os.WriteFile(f, []byte(script), 0o600)
@@ -285,5 +285,39 @@ func TestKeptHomeAndHosts(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "homes", "cnd-1700000000", "cnd-handson")); err != nil {
 		t.Error("the home of an existing cluster must be kept")
+	}
+}
+
+func TestLogin(t *testing.T) {
+	x := &SSH{User: "root", Key: []byte("PRIVATE KEY"), Hosts: []SSHHost{
+		{Names: []string{"jumpbox"}, IP: netip.MustParseAddr("172.30.0.13")},
+	}}
+	dir := t.TempDir()
+	m := New(Config{Dir: dir}, nil)
+	if _, err := m.prepare(Files{Cluster: "kthw", SSH: x, Login: "server"}); err == nil {
+		t.Error("a login host that is not in the ssh hosts must be rejected")
+	}
+	s, err := m.prepare(Files{Cluster: "kthw", SSH: x, Login: "jumpbox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "kubeconfig")); !os.IsNotExist(err) {
+		t.Errorf("kubeconfig must not be written without one: %v", err)
+	}
+	sb := New(Config{Dir: dir, Sandbox: true}, nil)
+	args := strings.Join(sb.shellCommand(&session{id: "kthw-abc", cluster: "kthw", ssh: true}).Args, " ")
+	if strings.Contains(args, "LoadCredential=kubeconfig") {
+		t.Errorf("kubeconfig must not be loaded:\n%s", args)
+	}
+	rc := bashrc("kthw", false, false, x, false, "jumpbox")
+	if strings.Contains(rc, "kubectl") || strings.Contains(rc, "KUBECONFIG") || !strings.HasSuffix(rc, "ssh jumpbox\n") {
+		t.Errorf("unexpected bashrc:\n%s", rc)
+	}
+	f := filepath.Join(dir, "rc")
+	if err := os.WriteFile(f, []byte(rc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("bash", "-n", f).CombinedOutput(); err != nil {
+		t.Errorf("bash -n: %v %s", err, out)
 	}
 }
