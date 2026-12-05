@@ -86,6 +86,12 @@ type Service struct {
 	machines *machine.Service
 	log      *slog.Logger
 	mu       sync.Mutex
+
+	// 裏で進む操作 (章ごとのスナップショットを取る・戻す)。op が空でなければ進んでいる
+	opMu  sync.Mutex
+	op    string
+	opErr string
+	wg    sync.WaitGroup
 }
 
 func New(cfg Config, ms *machine.Service, log *slog.Logger) *Service {
@@ -114,6 +120,10 @@ type Env struct {
 	MachinesTxt string `json:"machinesTxt"`
 	// SSH はミニPC から jumpbox に root で入るコマンド (niwakube の鍵は root しか読めないので sudo を付ける)
 	SSH string `json:"ssh"`
+	// Operation は裏で進んでいる操作 (章のスナップショットを取る・戻す)。無ければ空
+	Operation string `json:"operation,omitempty"`
+	// OperationError は最後の操作が失敗したときのエラー (次の操作を始めると消える)
+	OperationError string `json:"operationError,omitempty"`
 }
 
 // Status は API で返すもの。Env は環境が無ければ nil。
@@ -184,6 +194,9 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (env *Env, err 
 	if err := s.available(req.Backend); err != nil {
 		return nil, err
 	}
+	if err := s.idle(); err != nil {
+		return nil, err
+	}
 	if ms, err := s.list(ctx); err != nil {
 		return nil, err
 	} else if len(ms) > 0 {
@@ -202,6 +215,10 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (env *Env, err 
 		return nil, err
 	}
 	if err := os.WriteFile(s.keyPath(), []byte(key), 0o600); err != nil {
+		return nil, err
+	}
+	// 前の環境のスナップショットは鍵も IP も違うので使えない
+	if err := os.RemoveAll(s.snapshotRoot()); err != nil {
 		return nil, err
 	}
 	rootKeys := append(s.machines.DefaultSSHKeys(), pub)
@@ -357,6 +374,7 @@ func (s *Service) get(ctx context.Context) (*Env, error) {
 		env.Phase, env.Message = "degraded", fmt.Sprintf("%d/%d machines running", running, len(hosts))
 	}
 	env.MachinesTxt = machinesTxt(ips)
+	env.Operation, env.OperationError = s.operation()
 	if ip := ips["jumpbox"]; ip != "" {
 		key := s.cfg.HostKey
 		if key == "" {
@@ -376,10 +394,13 @@ func podSubnet(name string) string {
 	return ""
 }
 
-// Delete は 4 台と鍵を消す。
+// Delete は 4 台と鍵と章のスナップショットを消す。
 func (s *Service) Delete(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.idle(); err != nil {
+		return err
+	}
 	ms, err := s.list(ctx)
 	if err != nil {
 		return err
@@ -397,29 +418,43 @@ func (s *Service) Delete(ctx context.Context) error {
 		if err := os.Remove(s.keyPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
+		if err := os.RemoveAll(s.snapshotRoot()); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
 
 // Start は 4 台を起動する。
 func (s *Service) Start(ctx context.Context) (*Env, error) {
-	return s.each(ctx, func(name string) error {
-		_, err := s.machines.Start(ctx, name)
-		return err
-	})
+	return s.each(ctx, true, s.startOne)
 }
 
 // Stop は 4 台を止める (ゲストに正常終了を依頼する)。
 func (s *Service) Stop(ctx context.Context) (*Env, error) {
-	return s.each(ctx, func(name string) error {
-		_, err := s.machines.Stop(ctx, name, false)
-		return err
-	})
+	return s.each(ctx, true, s.stopOne)
 }
 
-func (s *Service) each(ctx context.Context, fn func(name string) error) (*Env, error) {
+func (s *Service) startOne(ctx context.Context, name string) error {
+	_, err := s.machines.Start(ctx, name)
+	return err
+}
+
+func (s *Service) stopOne(ctx context.Context, name string) error {
+	_, err := s.machines.Stop(ctx, name, false)
+	return err
+}
+
+// each は 4 台に fn をまとめて動かす。checkIdle なら、裏で操作が進んでいるときは ErrBusy にする
+// (裏の操作そのものからは false で呼ぶ)。
+func (s *Service) each(ctx context.Context, checkIdle bool, fn func(ctx context.Context, name string) error) (*Env, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if checkIdle {
+		if err := s.idle(); err != nil {
+			return nil, err
+		}
+	}
 	ms, err := s.list(ctx)
 	if err != nil {
 		return nil, err
@@ -434,7 +469,7 @@ func (s *Service) each(ctx context.Context, fn func(name string) error) (*Env, e
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := fn(m.Name); err != nil {
+			if err := fn(ctx, m.Name); err != nil {
 				errs[i] = fmt.Errorf("%s: %w", m.Name, err)
 			}
 		}()

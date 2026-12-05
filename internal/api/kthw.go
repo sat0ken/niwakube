@@ -120,3 +120,62 @@ func (s *Server) kthwTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	s.opts.Terminal.Serve(w, r, terminal.Files{Cluster: "kthw", SSH: x, Login: "jumpbox"})
 }
+
+// kthwSnapshots は章の終わりのスナップショットの一覧 (章の順)。
+func (s *Server) kthwSnapshots(w http.ResponseWriter, r *http.Request) {
+	if !s.kthwEnabled(w) {
+		return
+	}
+	list, err := s.opts.KTHW.Snapshots(r.Context())
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+type kthwSnapshotRequest struct {
+	Chapter string `json:"chapter"`
+}
+
+// takeKTHWSnapshot は章の終わりのスナップショットを取り始める (4 台を止めて複製し、また起動する)。
+// 裏で進むので 202 を返す。進み具合は GET /api/kthw の env.operation に出る。
+func (s *Server) takeKTHWSnapshot(w http.ResponseWriter, r *http.Request) {
+	if !s.kthwEnabled(w) {
+		return
+	}
+	var req kthwSnapshotRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	env, err := s.opts.KTHW.TakeSnapshot(r.Context(), req.Chapter)
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, env)
+}
+
+// restoreKTHWSnapshot は 4 台を章の終わりのスナップショットに戻し始める。
+func (s *Server) restoreKTHWSnapshot(w http.ResponseWriter, r *http.Request) {
+	if !s.kthwEnabled(w) {
+		return
+	}
+	env, err := s.opts.KTHW.RestoreSnapshot(r.Context(), r.PathValue("chapter"))
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, env)
+}
+
+func (s *Server) deleteKTHWSnapshot(w http.ResponseWriter, r *http.Request) {
+	if !s.kthwEnabled(w) {
+		return
+	}
+	if err := s.opts.KTHW.DeleteSnapshot(r.Context(), r.PathValue("chapter")); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

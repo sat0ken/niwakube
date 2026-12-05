@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016  # jumpbox に渡すコマンドは jumpbox 側で展開させるため
 # Kubernetes The Hard Way の環境の E2E。Debian 13 の 4 台 (jumpbox / server / node-0 / node-1) を作り、
-# 資料の「01 Prerequisites」「02 Set Up The Jumpbox」の apt と「03 Provisioning Compute Resources」の確認が
-# そのまま通ることを確かめる。
+# 資料の 01〜12 のコマンドがそのまま通ることと、章の終わりのスナップショット (保存して戻す) を確かめる。
 #
 #   make build && sudo ./scripts/e2e-kthw.sh bin/niwakubed
 #
@@ -184,6 +183,72 @@ if ! jumpbox bash kthw-run.sh 2>&1 | tee "$LOG_DIR/kthw-run.log"; then
   die "資料のコマンドが途中で失敗しました (e2e-logs/kthw-run.log)"
 fi
 
+# wait_op は章のスナップショットを取る・戻す操作が終わるのを待つ
+wait_op() {
+  local op
+  for _ in $(seq 1 600); do
+    api GET /kthw
+    expect 200
+    op=$(jq -r '.env.operation // ""' <<<"$BODY")
+    if [[ -z $op ]]; then
+      [[ $(jq -r '.env.operationError // ""' <<<"$BODY") == "" ]] || die "失敗しました: $(jq -r .env.operationError <<<"$BODY")"
+      return 0
+    fi
+    sleep 1
+  done
+  die "600s 待っても終わりません ($op)"
+}
+
+# wait_kube は jumpbox の kubectl (資料の 10 で設定したもの) で、2 台が Ready になるのを待つ
+wait_kube() {
+  local start=$SECONDS
+  until [[ $(jumpbox 'kubectl get nodes --no-headers 2>/dev/null' | grep -c ' Ready ') == 2 ]]; do
+    (( SECONDS - start < 300 )) || die "300s 待っても 2 台が Ready になりません"
+    sleep 5
+  done
+  log "2 台が Ready ($((SECONDS - start))s)"
+}
+
+log "章の終わりのスナップショット: 12 の終わりを保存する"
+start=$SECONDS
+api POST /kthw/snapshots '{"chapter":"12"}'
+expect 202
+api POST /kthw/snapshots '{"chapter":"11"}'
+expect 409
+wait_op
+log "保存しました ($((SECONDS - start))s)"
+api GET /kthw/snapshots
+expect 200
+[[ $(jq -r '[.[].chapter] | join(",")' <<<"$BODY") == 12 ]] || die "スナップショットの一覧が違います: $BODY"
+[[ $(phase) == running ]] || die "保存したあとに動いていません"
+wait_ready
+wait_kube
+
+log "12 で作ったもの (Secret と nginx) を消してから、12 の終わりに戻すと元に戻る"
+jumpbox 'kubectl delete secret kubernetes-the-hard-way && kubectl delete deployment nginx && kubectl delete svc nginx' | sed 's/^/    /'
+start=$SECONDS
+api POST /kthw/snapshots/12/restore
+expect 202
+wait_op
+log "戻しました ($((SECONDS - start))s)"
+[[ $(phase) == running ]] || die "戻したあとに動いていません"
+wait_ready
+wait_kube
+jumpbox 'kubectl get secret kubernetes-the-hard-way && kubectl get deployment nginx && kubectl get svc nginx' | sed 's/^/    /' \
+  || die "戻したのに 12 で作ったものがありません"
+# etcd の中身も 12 のとき (暗号化された Secret) に戻っている
+jumpbox "ssh root@server 'etcdctl get /registry/secrets/default/kubernetes-the-hard-way | hexdump -C'" | grep aescbc >/dev/null \
+  || die "戻した etcd に暗号化された Secret がありません"
+
+api DELETE /kthw/snapshots/12
+expect 204
+api GET /kthw/snapshots
+expect 200
+[[ $(jq length <<<"$BODY") == 0 ]] || die "スナップショットが消えていません: $BODY"
+api POST /kthw/snapshots '{"chapter":"05"}'
+expect 202
+wait_op
+
 log "VM の一覧に 4 台が出る"
 api GET /vms
 expect 200
@@ -199,5 +264,6 @@ for h in "${HOSTS[@]}"; do
   [[ ! -e $NIWAKUBE_DIR/vms/kthw-$h ]] || die "kthw-$h のディレクトリが残っています"
 done
 [[ ! -e $NIWAKUBE_DIR/kthw/id_ed25519 ]] || die "鍵が残っています"
+[[ ! -e $NIWAKUBE_DIR/kthw/snapshots ]] || die "章のスナップショットが残っています"
 
 log "すべて成功しました"
