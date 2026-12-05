@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sat0ken/niwakube/internal/backend/fake"
 	"github.com/sat0ken/niwakube/internal/cluster"
@@ -83,6 +84,49 @@ func TestKTHWAPI(t *testing.T) {
 	if resp, body = do(t, http.MethodPost, base+"/start", ""); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"phase":"running"`) {
 		t.Errorf("start: %d %s", resp.StatusCode, body)
 	}
+
+	// 章の終わりのスナップショット
+	idle := func() {
+		t.Helper()
+		for range 100 {
+			_, body := do(t, http.MethodGet, base, "")
+			if !strings.Contains(body, `"operation":`) {
+				if strings.Contains(body, `"operationError":`) {
+					t.Fatalf("operation failed: %s", body)
+				}
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("operation did not finish")
+	}
+	if resp, body = do(t, http.MethodGet, base+"/snapshots", ""); resp.StatusCode != http.StatusOK || body != "[]\n" {
+		t.Errorf("snapshots: %d %q", resp.StatusCode, body)
+	}
+	if resp, body = do(t, http.MethodPost, base+"/snapshots", `{"chapter":"13"}`); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("snapshot of chapter 13: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = do(t, http.MethodPost, base+"/snapshots", `{"chapter":"07"}`); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("take snapshot: %d %s", resp.StatusCode, body)
+	}
+	idle()
+	if resp, body = do(t, http.MethodGet, base+"/snapshots", ""); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"chapter":"07"`) {
+		t.Errorf("snapshots: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = do(t, http.MethodPost, base+"/snapshots/08/restore", ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("restore without snapshot: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = do(t, http.MethodPost, base+"/snapshots/07/restore", ""); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("restore: %d %s", resp.StatusCode, body)
+	}
+	idle()
+	if resp, body = do(t, http.MethodDelete, base+"/snapshots/07", ""); resp.StatusCode != http.StatusNoContent {
+		t.Errorf("delete snapshot: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = do(t, http.MethodDelete, base+"/snapshots/07", ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("second delete snapshot: %d %s", resp.StatusCode, body)
+	}
+
 	if resp, body = do(t, http.MethodDelete, base, ""); resp.StatusCode != http.StatusNoContent {
 		t.Errorf("delete: %d %s", resp.StatusCode, body)
 	}
