@@ -634,7 +634,7 @@ NFS サーバーは `host-setup.sh` が用意する (`/var/lib/niwakube/nfs` を
 | ワークフロー | 内容 |
 |---|---|
 | `CI` (`.github/workflows/ci.yml`) | `go vet` / `gofmt` / `go test -race` / shellcheck、linux/amd64・arm64 のバイナリをビルドして Artifacts に保存。`v*` のタグを push すると Release を作ってバイナリと `SHA256SUMS` を添付する (タグが main に入っているコミットを指していなければ、Release を作らずに失敗する) |
-| `E2E (KVM)` (`.github/workflows/e2e.yml`) | ランナーの `/dev/kvm` を使い (nested virtualization)、実際に VM を作って試す。`VM` ジョブは `test-vm.sh` と `scripts/e2e.sh`、`Cluster` と `nspawn` のジョブは `scripts/e2e-cluster.sh` で k3s・kubeadm・Talos のクラスタを作り、Deployment・Service・クラスタ内 DNS・LoadBalancer・PV まで確かめる。ワーカーのサイズと台数の変更、スナップショットは時間がかかるので `Cluster (k3s, cilium, runc)` だけで試す (`LIFECYCLE=1`)。`Kubernetes The Hard Way` のジョブは `scripts/e2e-kthw.sh` で Debian 13 の 4 台を作り、資料の 01〜03 の確認と、02〜12 のコマンド (`scripts/kthw-run.sh`) をスモークテストまで通しで動かし、章の終わりの保存と復元を確かめる |
+| `E2E (KVM)` (`.github/workflows/e2e.yml`) | ランナーの `/dev/kvm` を使い (nested virtualization)、実際に VM を作って試す。`VM` ジョブは `test-vm.sh` と `scripts/e2e.sh`、`Cluster` と `nspawn` のジョブは `scripts/e2e-cluster.sh` で k3s・kubeadm・Talos のクラスタを作り、Deployment・Service・クラスタ内 DNS・LoadBalancer・PV まで確かめる。ワーカーのサイズと台数の変更、スナップショットは時間がかかるので `Cluster (k3s, cilium, runc)` だけで試す (`LIFECYCLE=1`)。`Kubernetes The Hard Way` のジョブは `scripts/e2e-kthw.sh` で Debian 13 の 4 台を作り、資料の 01〜03 の確認と、02〜12 のコマンド (`scripts/kthw-run.sh`) をスモークテストまで通しで動かす |
 
 E2E は実機でも同じスクリプトで試せる (`host-setup.sh` を済ませておくこと):
 

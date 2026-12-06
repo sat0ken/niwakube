@@ -116,5 +116,4 @@ API:
 03 の確認のループ・ホスト名の設定・hosts の追記をそのまま動かして、止めて起動し直したあとも残ることまで確かめます。
 そのあと `scripts/kthw-run.sh` で、02〜12 のコマンドを資料のとおりの順に jumpbox で動かし、スモークテスト (Secret の暗号化、nginx の Deployment、
 ポートフォワード、ログ、exec、NodePort) まで通ることを確かめます。資料から変えたところには `niwakube:` の印を付けています。
-最後に、12 の終わりを保存し、12 で作った Secret と nginx を消してから戻すと、それらと etcd の暗号化された Secret が元に戻ることを確かめます。
 GitHub Actions の `E2E (KVM)` の `Kubernetes The Hard Way` のジョブで動きます。
