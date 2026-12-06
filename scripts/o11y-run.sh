@@ -20,6 +20,14 @@ STEP_TIMEOUT=${STEP_TIMEOUT:-900}
 chapter() { printf '\n\e[1;35m=== %s\e[0m\n' "$*"; }
 die() { printf '\e[1;31mFAIL: %s\e[0m\n' "$*" >&2; exit 1; }
 
+# diag は失敗したときの手がかり (Namespace で絞らないアラートと、o11y の Pod) を出す
+diag() {
+  echo "----- alerts (すべて)"
+  alerts 2>&1 || true
+  echo "----- pods (o11y)"
+  kubectl -n o11y get pods -o wide 2>&1 || true
+}
+
 # run_chapter は章のファイルの ```bash のコードブロックを 1 つずつ、上から順に bash で動かす。
 # until のループが終わらないときに止まらないよう、1 つのブロックは STEP_TIMEOUT 秒まで
 run_chapter() {
@@ -29,7 +37,7 @@ run_chapter() {
     n=$((n + 1))
     printf '\e[1;36m--- %s #%d\e[0m\n%s' "$1" "$n" "$block"
     start=$SECONDS
-    timeout "$STEP_TIMEOUT" bash -euo pipefail -c "$block" || die "$1 のコマンド #$n が失敗しました (終了コード $?)"
+    timeout "$STEP_TIMEOUT" bash -euo pipefail -c "$block" || { rc=$?; diag; die "$1 のコマンド #$n が失敗しました (終了コード $rc)"; }
     printf '\e[2m(%ds)\e[0m\n' $((SECONDS - start))
   done < <(awk '
     !inb && $0 == "```bash" { inb = 1; buf = ""; next }

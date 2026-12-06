@@ -26,7 +26,7 @@ alerts o11y
 promql 'sum by (status) (rate(http_requests_total{namespace="o11y"}[2m]))'
 ```
 
-どのパスで 500 が返っているかは、ヒストグラムの `path` のラベルで分かります。
+どこで 500 が返っているかは、ヒストグラムの `path` のラベルで分かります (podinfo は URL ではなく、ルートの名前を入れます。`/status/500` なら `status` です)。
 
 ```bash
 promql 'sum by (path, status) (rate(http_request_duration_seconds_count{namespace="o11y", status=~"5.."}[2m]))'

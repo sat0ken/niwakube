@@ -29,6 +29,9 @@ alerts
 - **PodinfoHighErrorRate**: podinfo の 5xx のレスポンスの割合が、1 分のあいだ 10% を超えている
 - **PodinfoRestarted**: o11y の Pod のコンテナが、直近 5 分に再起動した (kube-state-metrics のメトリクスを使います)
 
+アラートには、式の結果のラベルがそのまま付きます。`sum(...)` はラベルをすべて落とすので、`sum by (namespace) (...)` にして
+`namespace` のラベルを残しています (どの Namespace のアラートかが分かり、あとで Namespace ごとに通知先を分けることもできます)。
+
 ```bash
 kubectl apply -n o11y -f - <<'YAML'
 apiVersion: monitoring.coreos.com/v1
@@ -41,8 +44,8 @@ spec:
       rules:
         - alert: PodinfoHighErrorRate
           expr: |
-            sum(rate(http_requests_total{namespace="o11y", job="podinfo", status=~"5.."}[1m]))
-              / sum(rate(http_requests_total{namespace="o11y", job="podinfo"}[1m])) > 0.1
+            sum by (namespace) (rate(http_requests_total{namespace="o11y", job="podinfo", status=~"5.."}[1m]))
+              / sum by (namespace) (rate(http_requests_total{namespace="o11y", job="podinfo"}[1m])) > 0.1
           for: 1m
           labels:
             severity: warning
@@ -70,7 +73,7 @@ kubectl get --raw /api/v1/namespaces/monitoring/services/http:kps-prometheus:909
 いまは 5xx が 0 なので、割合は 0 になります。
 
 ```bash
-promql 'sum(rate(http_requests_total{namespace="o11y", job="podinfo", status=~"5.."}[1m])) / sum(rate(http_requests_total{namespace="o11y", job="podinfo"}[1m]))'
+promql 'sum by (namespace) (rate(http_requests_total{namespace="o11y", job="podinfo", status=~"5.."}[1m])) / sum by (namespace) (rate(http_requests_total{namespace="o11y", job="podinfo"}[1m]))'
 ```
 
 (5xx の時系列がまだ無いので、何も出なくても正しい状態です。)
