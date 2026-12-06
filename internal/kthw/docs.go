@@ -60,10 +60,11 @@ var Chapters = []Chapter{
 	}},
 	{ID: "09", Title: "Kubernetes ワーカーノードのブートストラップ", File: "docs/09-bootstrapping-kubernetes-workers.md", Notes: []string{
 		"cni-plugins を送る scp は、送り先の ~/cni-plugins/ が無いと失敗します。先に for HOST in node-0 node-1; do ssh root@${HOST} mkdir -p cni-plugins; done を実行します。",
+		"起動した直後の systemctl is-active kubelet は、まだ activating と出ることがあります。数秒待ってもう一度実行し、active になれば大丈夫です。",
 	}},
 	{ID: "10", Title: "リモートアクセス用の kubectl の設定", File: "docs/10-configuring-kubectl.md"},
 	{ID: "11", Title: "Pod のネットワークルートの設定", File: "docs/11-pod-network-routes.md", Notes: []string{
-		"ip route add で足したルートは再起動で消えます。niwakube で 4 台を止めて起動し直したら、この章をもう一度実行します。",
+		"ip route add で足したルートは再起動で消えます。niwakube で 4 台を止めて起動し直したとき (章の終わりの保存・復元も 4 台を再起動します) は、この章をもう一度実行します。",
 	}},
 	{ID: "12", Title: "スモークテスト", File: "docs/12-smoke-test.md", Notes: []string{
 		"kubectl port-forward は止まらないので、ターミナルが 1 つなら末尾に & を付けて裏で動かし、curl のあとで kill %1 で止めます。",

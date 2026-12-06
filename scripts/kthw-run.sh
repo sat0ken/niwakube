@@ -370,6 +370,11 @@ mv 10-bridge.conf 99-loopback.conf /etc/cni/net.d/
   systemctl start containerd kubelet kube-proxy
 }
 sleep 5
+# niwakube: 起動した直後はまだ activating と出ることがあるので、active になるまで待つ
+for i in $(seq 1 30); do
+  systemctl is-active --quiet kubelet && break
+  sleep 2
+done
 systemctl is-active kubelet
 ON_NODE
 done

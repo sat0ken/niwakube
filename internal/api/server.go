@@ -134,6 +134,10 @@ func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts
 //	GET    /api/kthw/chapters                資料の章の一覧 (niwakube と Debian 13 での読み替えつき)
 //	GET    /api/kthw/chapters/{id}           章 (00〜13) の日本語訳を HTML にしたもの
 //	GET    /api/kthw/terminal                WebSocket。jumpbox に root で入ったシェル (Web UI のターミナル)
+//	GET    /api/kthw/snapshots               章の終わりのスナップショットの一覧
+//	POST   /api/kthw/snapshots               {"chapter":"07"} 章の終わりのスナップショットを取る (202。4 台を止めて取り、また起動する)
+//	POST   /api/kthw/snapshots/{chapter}/restore  章の終わりに戻す (202)
+//	DELETE /api/kthw/snapshots/{chapter}     章の終わりのスナップショットを消す
 //	GET    /api/clusters/{name}/talosconfig  Talos のみ (?proxy= で proxy-url を入れる)
 //	GET    /api/clusters/{name}/forwards     ホストのポートからクラスタへの転送の一覧
 //	POST   /api/clusters/{name}/forwards     {"hostPort":8080,"ip":"172.30.1.100","port":80}
@@ -207,6 +211,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/kthw/chapters", s.kthwChapters)
 	mux.HandleFunc("GET /api/kthw/chapters/{id}", s.kthwChapter)
 	mux.HandleFunc("GET /api/kthw/terminal", s.kthwTerminal)
+	mux.HandleFunc("GET /api/kthw/snapshots", s.kthwSnapshots)
+	mux.HandleFunc("POST /api/kthw/snapshots", s.takeKTHWSnapshot)
+	mux.HandleFunc("POST /api/kthw/snapshots/{chapter}/restore", s.restoreKTHWSnapshot)
+	mux.HandleFunc("DELETE /api/kthw/snapshots/{chapter}", s.deleteKTHWSnapshot)
 	mux.HandleFunc("GET /api/clusters/{name}/forwards", s.listForwards)
 	mux.HandleFunc("POST /api/clusters/{name}/forwards", s.addForward)
 	mux.HandleFunc("DELETE /api/clusters/{name}/forwards/{proto}/{port}", s.deleteForward)
@@ -573,7 +581,8 @@ func statusFor(err error) int {
 	case errors.Is(err, handson.ErrInvalid):
 		return http.StatusBadRequest
 	case errors.Is(err, store.ErrExists), errors.Is(err, backend.ErrAlreadyExists), errors.Is(err, ipam.ErrExhausted),
-		errors.Is(err, machine.ErrPartOfCluster), errors.Is(err, cluster.ErrBusy), errors.Is(err, catalog.ErrBusy):
+		errors.Is(err, machine.ErrPartOfCluster), errors.Is(err, cluster.ErrBusy), errors.Is(err, catalog.ErrBusy),
+		errors.Is(err, kthw.ErrBusy):
 		return http.StatusConflict
 	case errors.Is(err, backend.ErrNotSupported), errors.Is(err, catalog.ErrNoHelm):
 		return http.StatusNotImplemented

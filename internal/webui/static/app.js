@@ -742,6 +742,7 @@ async function viewKTHW() {
       <li>02 で <code>git clone</code> したら、<code>cp ~/machines.txt kubernetes-the-hard-way/</code> で machines.txt を作業ディレクトリに置きます</li>
       <li>資料は、原典 (英語) の最新版を niwakube が日本語に訳したものを、ターミナルと並べて表示します。コマンドは原典のままです
         (訳文のライセンスは原典と同じ CC BY-NC-SA 4.0)。章ごとに niwakube と Debian 13 での読み替えを出します</li>
+      <li>章を終えたところで 4 台のスナップショットを取っておくと、失敗してもその章の終わりからやり直せます</li>
     </ul>`;
   if (!env) {
     current.live = false;
@@ -783,14 +784,17 @@ async function viewKTHW() {
     <div class="card">
       <h2>4 台</h2>
       ${env.message ? html`<p class="hint">${env.message}</p>` : ""}
+      ${env.operation ? html`<p><span class="badge">処理中</span> ${env.operation}</p>` : ""}
+      ${env.operationError ? html`<p class="error">失敗しました: ${env.operationError}</p>` : ""}
       <div class="table-wrap"><table>
         <thead><tr><th>名前</th><th>状態</th><th>FQDN</th><th>IP</th><th>Pod のサブネット</th><th class="num">vCPU</th><th class="num">メモリ</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
       <div class="actions spaced-top">
-        <button data-kthw-act="start">起動</button>
-        <button data-kthw-act="stop">停止</button>
-        <button class="danger" data-kthw-act="delete">削除</button>
+        <button data-kthw-act="start" ${env.operation ? raw("disabled") : ""}>起動</button>
+        <button data-kthw-act="stop" ${env.operation ? raw("disabled") : ""}>停止</button>
+        <button class="danger" data-kthw-act="delete" ${env.operation ? raw("disabled") : ""}>削除</button>
       </div>
+      <p class="hint">章を終えたところの状態は、<a href="#/kthw/docs">資料の画面</a>の「章の終わりを保存」で保存して、あとから戻せます。4 台を消すと保存したものも消えます。</p>
     </div>
     <div class="card">
       <h2>jumpbox に入る</h2>
@@ -840,6 +844,7 @@ async function viewKTHWDocs(chapterId) {
         <div id="kt-notes"></div>
         <div class="card md" id="kt-doc"><p class="hint">読み込み中…</p></div>
         <div class="card"><div class="actions"><button type="button" id="kt-prev">前の章</button><button type="button" class="primary" id="kt-next">次の章へ</button></div></div>
+        <div class="card" id="kt-snap"></div>
       </div>
       <div>
         <div class="inline spaced-bottom"><strong>ターミナル (jumpbox)</strong> <span class="badge" id="term-status">未接続</span> <button id="term-reconnect" hidden>再接続</button></div>
@@ -855,7 +860,74 @@ async function viewKTHWDocs(chapterId) {
     closeTerm = mountTerminal(document.getElementById("term"), "kthw", document.getElementById("term-status"), document.getElementById("term-reconnect"), "/api/kthw/terminal");
     paste = (text) => closeTerm.paste(text);
   }
-  teardown = () => { closeTerm(); app.classList.remove("wide"); };
+  let pollTimer = null;
+  teardown = () => { closeTerm(); clearTimeout(pollTimer); app.classList.remove("wide"); };
+
+  // 章の終わりのスナップショット。取る・戻すは裏で進むので、終わるまで GET /api/kthw を見に行く
+  const snapEl = document.getElementById("kt-snap");
+  let env = st.env, snaps = [];
+  const title = (id) => { const c = chapters.find((x) => x.id === id); return c ? `${c.id}. ${c.title}` : id; };
+  const renderSnaps = () => {
+    const id = document.getElementById("kt-chapter").value;
+    if (!env) {
+      snapEl.innerHTML = html`<h2>章の終わりを保存</h2><p class="hint">4 台を作ると、章を終えたところの状態を保存して、あとから戻せます。</p>`;
+      return;
+    }
+    const busy = !!env.operation;
+    const savable = id !== "00" && id !== "13";
+    const mine = snaps.find((x) => x.chapter === id);
+    const before = [...snaps].reverse().find((x) => x.chapter < id); // この章の始め = 前にある一番近い章の終わり
+    snapEl.innerHTML = html`
+      <h2>章の終わりを保存</h2>
+      ${busy ? html`<p><span class="badge">処理中</span> ${env.operation}</p>` : ""}
+      ${env.operationError ? html`<p class="error">失敗しました: ${env.operationError}</p>` : ""}
+      <div class="actions">
+        ${savable ? html`<button type="button" class="primary" data-kt-snap="${id}" ${busy ? raw("disabled") : ""}>${mine ? "この章の終わりを保存し直す" : "この章の終わりを保存"}</button>` : ""}
+        ${before ? html`<button type="button" data-kt-restore="${before.chapter}" ${busy ? raw("disabled") : ""}>この章の始めに戻す (${title(before.chapter)} の終わり)</button>` : ""}
+      </div>
+      ${snaps.length ? html`<div class="table-wrap spaced-top"><table>
+        <thead><tr><th>章の終わり</th><th>保存した日時</th><th></th></tr></thead>
+        <tbody>${snaps.map((x) => html`<tr><td>${title(x.chapter)}</td><td>${new Date(x.createdAt).toLocaleString()}</td>
+          <td><div class="actions"><button type="button" data-kt-restore="${x.chapter}" ${busy ? raw("disabled") : ""}>戻す</button>
+          <button type="button" class="danger" data-kt-delsnap="${x.chapter}" ${busy ? raw("disabled") : ""}>削除</button></div></td></tr>`)}</tbody>
+      </table></div>` : html`<p class="hint">まだ保存していません。</p>`}
+      <p class="hint">保存するときと戻すときは、4 台を止めて複製し、また起動します (1〜2 分)。そのあいだターミナルは切れるので、終わったら「再接続」を押してください。
+        11 章で足したルートは再起動で消えるので、11 章より後の状態を保存・復元したあとは、11 章のコマンドをもう一度実行します。</p>`;
+  };
+  const refreshSnaps = async () => {
+    clearTimeout(pollTimer);
+    try {
+      const [s2, list] = await Promise.all([api("GET", "/api/kthw"), st.env ? api("GET", "/api/kthw/snapshots").catch(() => []) : []]);
+      const wasBusy = env && env.operation;
+      env = s2.env;
+      snaps = list;
+      if (wasBusy && env && !env.operation && !env.operationError) toast("終わりました。ターミナルは「再接続」でつなぎ直してください");
+    } catch (err) { toast(err.message, true); }
+    if (!document.body.contains(snapEl)) return;
+    renderSnaps();
+    if (env && env.operation) pollTimer = setTimeout(refreshSnaps, 3000);
+  };
+  snapEl.addEventListener("click", async (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    try {
+      if (b.dataset.ktSnap) {
+        b.disabled = true;
+        await api("POST", "/api/kthw/snapshots", { chapter: b.dataset.ktSnap });
+        toast(`${title(b.dataset.ktSnap)} の終わりを保存し始めました`);
+      } else if (b.dataset.ktRestore) {
+        if (!confirm(`4 台を「${title(b.dataset.ktRestore)}」の終わりの状態に戻します。いまの状態は消えます。よろしいですか?`)) return;
+        b.disabled = true;
+        await api("POST", `/api/kthw/snapshots/${encodeURIComponent(b.dataset.ktRestore)}/restore`);
+        toast(`${title(b.dataset.ktRestore)} の終わりに戻し始めました`);
+      } else if (b.dataset.ktDelsnap) {
+        if (!confirm(`「${title(b.dataset.ktDelsnap)}」の終わりのスナップショットを削除します。よろしいですか?`)) return;
+        await api("DELETE", `/api/kthw/snapshots/${encodeURIComponent(b.dataset.ktDelsnap)}`);
+        toast("削除しました");
+      } else return;
+    } catch (err) { toast(err.message, true); }
+    refreshSnaps();
+  });
 
   const docEl = document.getElementById("kt-doc");
   const load = async (id, anchor) => {
@@ -866,6 +938,7 @@ async function viewKTHWDocs(chapterId) {
     storageSet(KTHW_KEY, id);
     document.getElementById("kt-prev").disabled = i === 0;
     document.getElementById("kt-next").disabled = i === chapters.length - 1;
+    renderSnaps();
     document.getElementById("kt-notes").innerHTML = c.notes && c.notes.length
       ? html`<div class="card notes"><h2>niwakube と Debian 13 での読み替え</h2><ul>${c.notes.map((n) => html`<li>${n}</li>`)}</ul>
         <p class="hint">ほかの章も含めた一覧は <a href="https://github.com/sat0ken/niwakube/blob/main/docs/kthw.md" target="_blank" rel="noopener">docs/kthw.md</a></p></div>`
@@ -903,6 +976,7 @@ async function viewKTHWDocs(chapterId) {
     }
   });
   await load(chapterId);
+  refreshSnaps();
 }
 
 // ---------- 画面: VM ----------

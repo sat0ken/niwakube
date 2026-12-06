@@ -137,6 +137,8 @@ go run ./cmd/niwakubed --dev-fake-backend --data-dir /tmp/niwakube-dev --run-dir
 | POST | `/api/kthw/start` / `/api/kthw/stop` | 4 台を起動する / 止める |
 | GET | `/api/kthw/chapters` / `/api/kthw/chapters/{id}` | 資料の章の一覧 (読み替えつき) / 章 (00〜13) の日本語訳を HTML にしたもの |
 | GET | `/api/kthw/terminal` | WebSocket。jumpbox に root で入ったシェル |
+| GET / POST | `/api/kthw/snapshots` | 章の終わりのスナップショットの一覧 / `{"chapter":"07"}` で保存する (202。4 台を止めて取り、また起動する) |
+| POST / DELETE | `/api/kthw/snapshots/{chapter}/restore` / `/api/kthw/snapshots/{chapter}` | 章の終わりに戻す (202) / 消す |
 
 ```bash
 curl -s -X POST localhost:8080/api/vms -d '{"name":"vm1","cpus":2,"memoryMiB":4096,"diskGiB":20}'
@@ -519,6 +521,7 @@ Web UI の上のメニューの「Hard Way」から、資料が求める 4 台 (
   ミニPC から `sudo ssh -i /var/lib/niwakube/ssh/id_ed25519 root@<jumpbox の IP>` で入り、02 から進める
 - 「資料とターミナルを並べて開く」で、左に資料の日本語訳 (原典の最新版を niwakube が訳したもの。コマンドは原文のまま)、右に jumpbox に root で入ったターミナルを並べる。
   章ごとに niwakube と Debian 13 での読み替えを資料の上に出す。訳文のライセンスは原文と同じ CC BY-NC-SA 4.0 (`internal/kthw/docs/ja/NOTICE.md`)
+- 章を終えたところで「章の終わりを保存」すると 4 台を丸ごと保存し、あとからその章の終わりに戻せる (途中で壊してもやり直せる)
 - 詳しくは [docs/kthw.md](docs/kthw.md)
 
 ### Web UI のターミナル
