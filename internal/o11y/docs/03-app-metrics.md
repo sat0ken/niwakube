@@ -84,9 +84,10 @@ kubectl -n o11y rollout status deployment/loadgen --timeout=300s
 (Talos のように Pod Security の restricted の警告を出すクラスタでも、警告が出ないようにしています)。
 
 podinfo が出しているメトリクスを、そのまま見てみます (Service プロキシで `/metrics` を開きます)。
+リクエストの数のメトリクスは、podinfo が最初のリクエストを受けてから出てくるので、起動した直後は出るまで少し待ちます。
 
 ```bash
-kubectl get --raw /api/v1/namespaces/o11y/services/http:podinfo:9898/proxy/metrics | grep '^http_requests_total'
+until kubectl get --raw /api/v1/namespaces/o11y/services/http:podinfo:9898/proxy/metrics | grep '^http_requests_total'; do echo "まだです…"; sleep 5; done
 ```
 
 `http_requests_total{status="200"} 123` のように、ステータスコードごとのリクエストの数が出ます。
