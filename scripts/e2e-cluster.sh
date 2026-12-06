@@ -1025,6 +1025,18 @@ YAML
   echo "    $id: 外れました ($((SECONDS - start))s)"
 fi
 
+# --- 可観測性のハンズオン: 資料のコマンドを順にそのまま動かす (kube-prometheus-stack と Loki が入ったクラスタで) ---
+if [[ ${O11Y:-} == 1 ]]; then
+  for id in kube-prometheus-stack loki; do
+    [[ $(curl -fs "$API/clusters/$NAME/addons" | jq -r --arg id "$id" '.[] | select(.id == $id) | .state') == installed ]] ||
+      die "可観測性のハンズオンには $id が要ります (ADDONS に入れてください)"
+  done
+  log "可観測性のハンズオンの資料を通しで動かす"
+  start=$SECONDS
+  "$(dirname "$0")/o11y-run.sh" "$KUBECONFIG_FILE" 2>&1 | tee "$LOG_DIR/o11y.log" || die "可観測性のハンズオンが資料どおりに進みません ($LOG_DIR/o11y.log)"
+  echo "    可観測性のハンズオン: OK ($((SECONDS - start))s)"
+fi
+
 log "クラスタを削除"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$API/clusters/$NAME")
 [[ $code == 204 ]] || die "削除に失敗しました: HTTP $code"

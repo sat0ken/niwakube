@@ -979,6 +979,147 @@ async function viewKTHWDocs(chapterId) {
   refreshSnaps();
 }
 
+// ---------- 画面: 可観測性のハンズオン ----------
+
+const O11Y_KEY = "niwakube.o11y";
+
+// o11yIntro はハンズオンの画面に出す、可観測性のハンズオンへの案内。
+const o11yIntro = () => html`<div class="card">
+  <h2>可観測性のハンズオン (niwakube オリジナル)</h2>
+  <p>kube-prometheus-stack (Prometheus・Alertmanager・Grafana) と Loki + Alloy で、メトリクス・ログ・アラートを使って障害を追いかけます。
+    どのクラスタでも進められます (ワーカーのメモリは 4 GiB 以上がおすすめです)。</p>
+  <div class="actions spaced-top"><a class="button primary" href="#/o11y">資料とターミナルを並べて開く</a></div>
+</div>`;
+
+// viewO11y は、左に可観測性のハンズオンの資料、右に選んだクラスタのターミナルを並べる。
+async function viewO11y(name, chapterId) {
+  setNav("handson");
+  const [meta, clusters] = await Promise.all([api("GET", "/api/o11y/chapters"), api("GET", "/api/clusters")]);
+  const chapters = meta.chapters;
+  const saved = (storageGet(O11Y_KEY) || "").split("/");
+  const ready = clusters.filter((c) => c.status.phase === "ready");
+  if (!name) name = saved[0];
+  if (!ready.some((c) => c.name === name)) name = ready.length ? ready[0].name : "";
+  if (!chapterId) chapterId = saved[1];
+  if (!chapters.some((c) => c.id === chapterId)) chapterId = chapters[0].id;
+  app.innerHTML = html`
+    <h1><a href="#/handson">ハンズオン</a> / 可観測性</h1>
+    <div class="practice-grid handson-grid">
+      <div>
+        <div class="card">
+          <div class="inline">
+            <label class="inline">章 <select id="ob-chapter">${chapters.map((c) => html`<option value="${c.id}" ${c.id === chapterId ? raw("selected") : ""}>${c.id}. ${c.title}</option>`)}</select></label>
+            <a class="button" id="ob-source" target="_blank" rel="noopener">GitHub で開く</a>
+          </div>
+          <p class="hint">niwakube オリジナルの教材です。コマンドの「ターミナルに貼る」で右に貼り、Enter で実行します。</p>
+        </div>
+        <div class="card md" id="ob-doc"><p class="hint">読み込み中…</p></div>
+        <div class="card"><div class="actions"><button type="button" id="ob-prev">前の章</button><button type="button" class="primary" id="ob-next">次の章へ</button></div></div>
+      </div>
+      <div>
+        ${ready.length ? html`
+          <div class="inline spaced-bottom"><label class="inline">クラスタ <select id="ob-cluster">${ready.map((c) => html`<option value="${c.name}" ${c.name === name ? raw("selected") : ""}>${c.name}</option>`)}</select></label>
+            <span class="badge" id="term-status">未接続</span> <button id="term-reconnect" hidden>再接続</button></div>
+          <div class="card" id="ob-addons"><p class="hint">アドオンを確かめています…</p></div>
+          <div class="term-wrap" id="term"></div>`
+        : html`<div class="card"><p>準備のできたクラスタがありません。<a href="#/clusters/new">クラスタを作る</a>と、ここにターミナルが出ます (ワーカーのメモリは 4 GiB 以上がおすすめです)。</p></div>`}
+      </div>
+    </div>`;
+  app.classList.add("wide");
+  let closeTerm = () => {};
+  let paste = () => toast("ターミナルがありません", true);
+  let addonTimer2 = null;
+  teardown = () => { closeTerm(); clearTimeout(addonTimer2); app.classList.remove("wide"); };
+  if (name) {
+    await loadXterm();
+    closeTerm = mountTerminal(document.getElementById("term"), name, document.getElementById("term-status"), document.getElementById("term-reconnect"));
+    paste = (text) => closeTerm.paste(text);
+    document.getElementById("ob-cluster").addEventListener("change", (e) => {
+      location.hash = `#/o11y/${encodeURIComponent(e.target.value)}/${encodeURIComponent(document.getElementById("ob-chapter").value)}`;
+    });
+  }
+
+  // 使うアドオン (kube-prometheus-stack と Loki) の状態。入っていなければここから入れられる
+  const addonsEl = document.getElementById("ob-addons");
+  const loadO11yAddons = async () => {
+    clearTimeout(addonTimer2);
+    if (!addonsEl) return;
+    const enc = encodeURIComponent(name);
+    let list;
+    try {
+      list = (await api("GET", `/api/clusters/${enc}/addons`)).filter((a) => meta.addons.includes(a.id));
+    } catch (err) {
+      addonsEl.innerHTML = html`<p class="hint">アドオンを読み込めません: ${err.message}</p>`;
+      return;
+    }
+    if (!document.body.contains(addonsEl)) return;
+    const busy = list.some((a) => a.state === "installing" || a.state === "uninstalling");
+    const all = list.length === meta.addons.length && list.every((a) => a.state === "installed");
+    addonsEl.innerHTML = html`
+      <div class="inline"><strong>使うアドオン</strong> ${all ? html`<span class="badge ok">そろっています</span>` : ""}</div>
+      <ul class="plain">${list.map((a) => {
+        const [cls, label] = ADDON_STATE[a.state] || ["", "入っていません"];
+        return html`<li>${a.name} ${a.state ? html`<span class="badge ${cls}">${label}</span>` : html`<span class="hint">${label}</span>`}
+          ${a.state !== "installed" && a.available ? html`<button type="button" class="primary" data-ob-install="${a.id}" ${busy ? raw("disabled") : ""}>入れる</button>` : ""}
+          ${!a.available && a.reason ? html`<span class="hint">${a.reason}</span>` : ""}
+          ${a.error ? html`<div class="hint">${a.error}</div>` : ""}</li>`;
+      })}</ul>
+      ${all ? "" : html`<p class="hint">1 章の「準備」で入れます (数分かかります)。クラスタの画面のアドオンの欄からも入れられます。</p>`}`;
+    if (busy) addonTimer2 = setTimeout(loadO11yAddons, 5000);
+  };
+  if (addonsEl) {
+    addonsEl.addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-ob-install]");
+      if (!b) return;
+      b.disabled = true;
+      try { await api("POST", `/api/clusters/${encodeURIComponent(name)}/addons/${b.dataset.obInstall}`); toast("入れ始めました (数分かかります)"); } catch (err) { toast(err.message, true); }
+      loadO11yAddons();
+    });
+    loadO11yAddons();
+  }
+
+  const docEl = document.getElementById("ob-doc");
+  const load = async (id, anchor) => {
+    const i = chapters.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    document.getElementById("ob-chapter").value = id;
+    history.replaceState(null, "", name ? `#/o11y/${encodeURIComponent(name)}/${encodeURIComponent(id)}` : `#/o11y`);
+    storageSet(O11Y_KEY, `${name}/${id}`);
+    document.getElementById("ob-prev").disabled = i === 0;
+    document.getElementById("ob-next").disabled = i === chapters.length - 1;
+    docEl.innerHTML = html`<p class="hint">読み込み中…</p>`;
+    try {
+      const page = await api("GET", `/api/o11y/chapters/${encodeURIComponent(id)}`);
+      document.getElementById("ob-source").href = page.source;
+      docEl.innerHTML = page.html; // サーバーで決まったタグと属性だけにしてある
+      decorateDoc(docEl, paste);
+      const target = anchor && document.getElementById(anchor);
+      if (target) target.scrollIntoView(); else window.scrollTo(0, 0);
+    } catch (err) {
+      docEl.innerHTML = html`<p class="error">資料を読み込めませんでした: ${err.message}</p>`;
+    }
+  };
+  const step = (d) => {
+    const i = chapters.findIndex((x) => x.id === document.getElementById("ob-chapter").value) + d;
+    if (i >= 0 && i < chapters.length) load(chapters[i].id);
+  };
+  document.getElementById("ob-chapter").addEventListener("change", (e) => load(e.target.value));
+  document.getElementById("ob-prev").addEventListener("click", () => step(-1));
+  document.getElementById("ob-next").addEventListener("click", () => step(1));
+  docEl.addEventListener("click", (e) => {
+    const a = e.target.closest("a[href^='#']");
+    if (!a) return;
+    const href = a.getAttribute("href");
+    e.preventDefault();
+    if (href.startsWith("#doc:")) load(href.slice(5));
+    else if (href.startsWith("#md-")) {
+      const target = document.getElementById(href.slice(1));
+      if (target) target.scrollIntoView({ behavior: "smooth" });
+    }
+  });
+  await load(chapterId);
+}
+
 // ---------- 画面: VM ----------
 
 async function viewVMs() {
@@ -1677,6 +1818,7 @@ async function viewHandsonHome() {
     app.innerHTML = html`
       <h1>CloudNative Days のハンズオン</h1>
       <div class="card">${intro}</div>
+      ${o11yIntro()}
       <form class="card" id="ho-create" autocomplete="off">
         <h2>ハンズオン用のクラスタを作る</h2>
         <div class="row"><label for="ho-name">名前</label>
@@ -1737,7 +1879,8 @@ async function viewHandsonHome() {
           <td>${ch.notes && ch.notes.length ? html`<span class="tag">${ch.notes.length} 件</span>` : html`<span class="hint">そのまま</span>`}</td>
           <td>${done[ch.id] ? new Date(done[ch.id]).toLocaleDateString() : ""}</td></tr>`)}</tbody>
       </table></div>
-    </div>`;
+    </div>
+    ${o11yIntro()}`;
 }
 
 // viewHandson は、左にハンズオンの資料 (GitHub の README)、右にクラスタのターミナルを並べる。
@@ -1889,6 +2032,7 @@ function route() {
   if (parts[0] === "practice" && parts[1]) return { view: () => viewProblem(parts[1]), live: false };
   if (parts[0] === "practice") return { view: viewPractice, live: false };
   if (parts[0] === "handson") return { view: viewHandsonHome, live: true };
+  if (parts[0] === "o11y") return { view: () => viewO11y(parts[1], parts[2]), live: false };
   if (parts[0] === "kthw" && parts[1] === "docs") return { view: () => viewKTHWDocs(parts[2]), live: false };
   if (parts[0] === "kthw") return { view: viewKTHW, live: true };
   if (parts[0] === "vms" && parts[1]) return { view: () => viewVM(parts[1]), live: true, serial: true };

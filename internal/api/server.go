@@ -21,6 +21,7 @@ import (
 	"github.com/sat0ken/niwakube/internal/kthw"
 	"github.com/sat0ken/niwakube/internal/machine"
 	"github.com/sat0ken/niwakube/internal/metrics"
+	"github.com/sat0ken/niwakube/internal/o11y"
 	"github.com/sat0ken/niwakube/internal/practice"
 	"github.com/sat0ken/niwakube/internal/regcache"
 	"github.com/sat0ken/niwakube/internal/selfupdate"
@@ -123,6 +124,8 @@ func New(svc *machine.Service, clusters *cluster.Service, log *slog.Logger, opts
 //	GET    /api/handson/files/{path...}     資料の画像 (GitHub から取る)
 //	GET    /api/clusters/{name}/handson/progress            ハンズオンの進み具合 (終えた章と時刻)
 //	PUT    /api/clusters/{name}/handson/progress/{chapter}  {"done":true} 章を終えた / {"done":false} 取り消す
+//	GET    /api/o11y/chapters               可観測性のハンズオンの章の一覧と、使うアドオン
+//	GET    /api/o11y/chapters/{id}          章 (00〜07) の教材を HTML にしたもの
 //	GET    /api/clusters/{name}/addons          アドオンのカタログと、クラスタでの状態
 //	POST   /api/clusters/{name}/addons/{id}     アドオンを入れる (入っていれば最新の chart に上げる) (202)
 //	DELETE /api/clusters/{name}/addons/{id}     アドオンを外す (202)
@@ -210,6 +213,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/kthw/stop", s.stopKTHW)
 	mux.HandleFunc("GET /api/kthw/chapters", s.kthwChapters)
 	mux.HandleFunc("GET /api/kthw/chapters/{id}", s.kthwChapter)
+	mux.HandleFunc("GET /api/o11y/chapters", s.o11yChapters)
+	mux.HandleFunc("GET /api/o11y/chapters/{id}", s.o11yChapter)
 	mux.HandleFunc("GET /api/kthw/terminal", s.kthwTerminal)
 	mux.HandleFunc("GET /api/kthw/snapshots", s.kthwSnapshots)
 	mux.HandleFunc("POST /api/kthw/snapshots", s.takeKTHWSnapshot)
@@ -576,7 +581,7 @@ func statusFor(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, backend.ErrNotFound), errors.Is(err, practice.ErrNotFound),
 		errors.Is(err, handson.ErrNotFound), errors.Is(err, catalog.ErrNotFound), errors.Is(err, kthw.ErrNotFound),
-		errors.Is(err, kthw.ErrChapterNotFound):
+		errors.Is(err, kthw.ErrChapterNotFound), errors.Is(err, o11y.ErrChapterNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, handson.ErrInvalid):
 		return http.StatusBadRequest
