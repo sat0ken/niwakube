@@ -119,14 +119,18 @@ fi
 k() { kubectl --kubeconfig "$KUBECONFIG_FILE" "$@"; }
 
 # --- クラスタを作る ---
-log "$DISTRO クラスタを作成: $NAME (CP 1 + ワーカー 1、CNI $CNI、ランタイム $RUNTIME${RUNTIMES:+ + $RUNTIMES})"
+# 可観測性のハンズオンは、教材の求めるとおりワーカーを大きくする (kube-prometheus-stack と Loki をワーカー 1 台に載せるため。
+# 3 GiB では probe が時間切れになり、Prometheus などが再起動を繰り返した)
+w_cpus=2 w_mem=3072
+[[ ${O11Y:-} == 1 ]] && w_cpus=3 w_mem=6144
+log "$DISTRO クラスタを作成: $NAME (CP 1 + ワーカー 1 ($w_cpus vCPU · $w_mem MiB)、CNI $CNI、ランタイム $RUNTIME${RUNTIMES:+ + $RUNTIMES})"
 # shellcheck disable=SC2086  # 空白で分割したい
 install_json=$(printf '%s\n' $RUNTIMES | jq -R . | jq -s -c 'map(select(. != ""))')
 body=$(cat <<EOF
 {"name":"$NAME","distro":"$DISTRO","workers":1,"cni":"$CNI","profile":"$PROFILE","version":"",
  "runtime":{"default":"$RUNTIME","install":$install_json},
  "controlPlane":{"cpus":2,"memoryMiB":3072,"diskGiB":15},
- "worker":{"cpus":2,"memoryMiB":3072,"diskGiB":15}}
+ "worker":{"cpus":$w_cpus,"memoryMiB":$w_mem,"diskGiB":15}}
 EOF
 )
 out=$(curl -s -w '\n%{http_code}' -X POST "$API/clusters" -d "$body")
