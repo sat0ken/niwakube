@@ -105,7 +105,7 @@ API:
 | 03 コンピューティングリソースの用意 | `cp ~/machines.txt .`。「root の SSH アクセスを有効にする」「SSH 鍵の生成と配布」は飛ばす (`ssh-copy-id` はパスワードが無いので通らない)。「ホスト名」は済んでいる (実行しても同じ) |
 | 07 etcd | server で作業したら `exit` で jumpbox に戻る |
 | 08 コントロールプレーン | `systemctl status` と `journalctl` はページャーで止まるので `q` で抜ける |
-| 09 ワーカーノード | `cni-plugins` を送る `scp` の前に `for HOST in node-0 node-1; do ssh root@${HOST} mkdir -p cni-plugins; done` (送り先のディレクトリが無いと失敗する) |
+| 09 ワーカーノード | `cni-plugins` を送る `scp` の前に `for HOST in node-0 node-1; do ssh root@${HOST} mkdir -p cni-plugins; done` (送り先のディレクトリが無いと失敗する)。起動直後の `systemctl is-active kubelet` が `activating` なら数秒待ってもう一度 |
 | 11 Pod のネットワークルート | `ip route add` は再起動で消える。4 台を止めて起動し直したとき (章の終わりの保存・復元を含む) はこの章をやり直す |
 | 12 スモークテスト | `kubectl port-forward` は止まらないので、末尾に `&` を付けて裏で動かし、`curl` のあとで `kill %1` |
 | 13 後片付け | 4 台は「Hard Way」の画面の「削除」で消す |

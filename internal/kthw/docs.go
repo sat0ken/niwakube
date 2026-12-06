@@ -60,6 +60,7 @@ var Chapters = []Chapter{
 	}},
 	{ID: "09", Title: "Kubernetes ワーカーノードのブートストラップ", File: "docs/09-bootstrapping-kubernetes-workers.md", Notes: []string{
 		"cni-plugins を送る scp は、送り先の ~/cni-plugins/ が無いと失敗します。先に for HOST in node-0 node-1; do ssh root@${HOST} mkdir -p cni-plugins; done を実行します。",
+		"起動した直後の systemctl is-active kubelet は activating と出ることがあります (containerd を待つ kubelet が一度落ちて再起動するため)。数秒待ってもう一度実行し、active になれば大丈夫です。",
 	}},
 	{ID: "10", Title: "リモートアクセス用の kubectl の設定", File: "docs/10-configuring-kubectl.md"},
 	{ID: "11", Title: "Pod のネットワークルートの設定", File: "docs/11-pod-network-routes.md", Notes: []string{
