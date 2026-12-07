@@ -76,7 +76,7 @@ jobs:
           - { distro: k3s, cni: cilium, runtime: runc, runtimes: "crun youki", lifecycle: "1" }
           - { distro: kubeadm, cni: cilium, runtime: crun, runtimes: "crun youki", addons: "metrics-server argo-cd envoy-gateway cert-manager" }
           - { distro: k3s, cni: flannel, runtime: runc, runtimes: "", addons: "headlamp external-secrets istio-ambient" }
-          - { distro: talos, cni: cilium, runtime: runc, runtimes: "", addons: "kube-prometheus-stack loki kyverno" }
+          - { distro: talos, cni: cilium, runtime: runc, runtimes: "", addons: "kube-prometheus-stack loki kyverno", o11y: "1" }
           # CloudNative Days のハンズオン用のクラスタ (kubeadm v1.36、Envoy Gateway、Cilium Ingress、ポートの転送)
           - { distro: kubeadm, cni: cilium, runtime: runc, runtimes: "", profile: cnd-handson }
           # ハンズオンの Istio ambient の章の 2 つ目のクラスタ (flannel + kube-proxy、StorageClass standard、28080 → 32766)
@@ -89,7 +89,7 @@ jobs:
       - name: Host setup
         run: ./scripts/ci-host-setup.sh
       - name: niwakubed E2E (cluster)
-        run: make e2e-cluster PROFILE="${{ matrix.profile }}" DISTRO=${{ matrix.distro }} CNI=${{ matrix.cni }} RUNTIME=${{ matrix.runtime }} RUNTIMES="${{ matrix.runtimes }}" LIFECYCLE="${{ matrix.lifecycle }}" ADDONS="${{ matrix.addons }}"
+        run: make e2e-cluster PROFILE="${{ matrix.profile }}" DISTRO=${{ matrix.distro }} CNI=${{ matrix.cni }} RUNTIME=${{ matrix.runtime }} RUNTIMES="${{ matrix.runtimes }}" LIFECYCLE="${{ matrix.lifecycle }}" ADDONS="${{ matrix.addons }}" O11Y="${{ matrix.o11y }}"
       - name: Collect logs
         if: failure()
         run: ./scripts/ci-collect-logs.sh

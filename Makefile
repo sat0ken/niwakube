@@ -33,7 +33,7 @@ CNI ?= cilium
 RUNTIME ?= runc
 RUNTIMES ?=
 e2e-cluster: build
-	sudo BACKEND=$(BACKEND) PROFILE=$(PROFILE) DISTRO=$(DISTRO) CNI=$(CNI) RUNTIME=$(RUNTIME) RUNTIMES="$(RUNTIMES)" LIFECYCLE="$(LIFECYCLE)" ADDONS="$(ADDONS)" ./scripts/e2e-cluster.sh $(BIN)
+	sudo BACKEND=$(BACKEND) PROFILE=$(PROFILE) DISTRO=$(DISTRO) CNI=$(CNI) RUNTIME=$(RUNTIME) RUNTIMES="$(RUNTIMES)" LIFECYCLE="$(LIFECYCLE)" ADDONS="$(ADDONS)" O11Y="$(O11Y)" ./scripts/e2e-cluster.sh $(BIN)
 
 # Kubernetes The Hard Way の環境 (Debian 13 の 4 台) の E2E。host-setup.sh で images/debian-13.raw を取っておくこと
 e2e-kthw: build

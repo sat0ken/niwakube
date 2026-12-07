@@ -272,6 +272,7 @@ kubectl --kubeconfig demo.kubeconfig -n kube-system port-forward svc/hubble-ui 1
 | GET | `/api/handson/chapters/{id}` | 章の資料を HTML にしたもの (`?doc=README_CI.md` で章の中のほかのファイル) |
 | GET | `/api/clusters/{name}/handson/progress` | ハンズオンの進み具合 (終えた章と時刻) |
 | PUT | `/api/clusters/{name}/handson/progress/{chapter}` | `{"done":true}` 章を終えた / `{"done":false}` 取り消す |
+| GET | `/api/o11y/chapters` / `/api/o11y/chapters/{id}` | 可観測性のハンズオンの章の一覧と使うアドオン / 章 (00〜07) の教材を HTML にしたもの (下記) |
 | POST | `/api/practice/problems/{id}/setup` / `check` / `solve` | `{"cluster":"demo"}` 出題する / 採点する / 模範解答を当てる |
 
 `POST /api/clusters` の項目 (省略時の既定値): `name` (必須、20 文字以内)、`distro` (k3s)、
@@ -524,6 +525,17 @@ Web UI の上のメニューの「Hard Way」から、資料が求める 4 台 (
 - 章を終えたところで「章の終わりを保存」すると 4 台を丸ごと保存し、あとからその章の終わりに戻せる (途中で壊してもやり直せる)
 - 詳しくは [docs/kthw.md](docs/kthw.md)
 
+### 可観測性のハンズオン
+
+niwakube オリジナルのハンズオン。アドオンの kube-prometheus-stack と Loki + Alloy で、サンプルのアプリ (podinfo) を監視し、
+わざと起こした障害 (エラーの増加・プロセスの異常終了・OOMKilled) をメトリクス・ログ・アラートで追いかける。
+
+- Web UI の上のメニューの「ハンズオン」→「可観測性のハンズオン」で、左に教材 (00〜07)、右に選んだクラスタのターミナルを並べる。
+  ターミナルの上に、使う 2 つのアドオンの状態が出て、そこから入れられる。どのディストリビューションのクラスタでも進められる (ワーカーのメモリは 4 GiB 以上がおすすめ)
+- Prometheus・Loki・Alertmanager には、ターミナルから API サーバーの Service のプロキシで問い合わせる (ポートの転送は要らない)
+- 教材のコマンドは E2E (`scripts/o11y-run.sh`) が実際のクラスタで通しで動かしている
+- 詳しくは [docs/o11y.md](docs/o11y.md)
+
 ### Web UI のターミナル
 
 クラスタの画面の「ターミナル」を押すと、ブラウザの中でそのクラスタの kubeconfig を設定したシェルが開く
@@ -634,7 +646,7 @@ NFS サーバーは `host-setup.sh` が用意する (`/var/lib/niwakube/nfs` を
 | ワークフロー | 内容 |
 |---|---|
 | `CI` (`.github/workflows/ci.yml`) | `go vet` / `gofmt` / `go test -race` / shellcheck、linux/amd64・arm64 のバイナリをビルドして Artifacts に保存。`v*` のタグを push すると Release を作ってバイナリと `SHA256SUMS` を添付する (タグが main に入っているコミットを指していなければ、Release を作らずに失敗する) |
-| `E2E (KVM)` (`.github/workflows/e2e.yml`) | ランナーの `/dev/kvm` を使い (nested virtualization)、実際に VM を作って試す。`VM` ジョブは `test-vm.sh` と `scripts/e2e.sh`、`Cluster` と `nspawn` のジョブは `scripts/e2e-cluster.sh` で k3s・kubeadm・Talos のクラスタを作り、Deployment・Service・クラスタ内 DNS・LoadBalancer・PV まで確かめる。ワーカーのサイズと台数の変更、スナップショットは時間がかかるので `Cluster (k3s, cilium, runc)` だけで試す (`LIFECYCLE=1`)。`Kubernetes The Hard Way` のジョブは `scripts/e2e-kthw.sh` で Debian 13 の 4 台を作り、資料の 01〜03 の確認と、02〜12 のコマンド (`scripts/kthw-run.sh`) をスモークテストまで通しで動かす |
+| `E2E (KVM)` (`.github/workflows/e2e.yml`) | ランナーの `/dev/kvm` を使い (nested virtualization)、実際に VM を作って試す。`VM` ジョブは `test-vm.sh` と `scripts/e2e.sh`、`Cluster` と `nspawn` のジョブは `scripts/e2e-cluster.sh` で k3s・kubeadm・Talos のクラスタを作り、Deployment・Service・クラスタ内 DNS・LoadBalancer・PV まで確かめる。ワーカーのサイズと台数の変更、スナップショットは時間がかかるので `Cluster (k3s, cilium, runc)` だけで試す (`LIFECYCLE=1`)。`Kubernetes The Hard Way` のジョブは `scripts/e2e-kthw.sh` で Debian 13 の 4 台を作り、資料の 01〜03 の確認と、02〜12 のコマンド (`scripts/kthw-run.sh`) をスモークテストまで通しで動かす。`Cluster (talos, cilium, runc)` は、kube-prometheus-stack と Loki を入れたあとに、可観測性のハンズオンの教材のコマンド (`scripts/o11y-run.sh`) を通しで動かす (`O11Y=1`) |
 
 E2E は実機でも同じスクリプトで試せる (`host-setup.sh` を済ませておくこと):
 
